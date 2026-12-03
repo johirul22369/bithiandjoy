@@ -23,7 +23,7 @@ export const DeploymentGuidePage: React.FC = () => {
         <ol className="list-decimal pl-5 space-y-2 text-xs leading-relaxed">
           <li>
             <strong>Firebase Authorized Domains:</strong> Firebase Console -&gt; Authentication -&gt; Settings
-            -&gt; Authorized Domains-এ গিয়ে আপনার Vercel ডোমেইন (যেমন <code>bithiandjoy.vercel.app</code>) এবং
+            -&gt; Authorized Domains-এ গিয়ে আপনার Vercel ডোমেইন <code>bithiandjoy-jb.vercel.app</code> এবং
             কাস্টম ডোমেইন <code>joyandbithi.com</code> যোগ করুন।
           </li>
           <li>
