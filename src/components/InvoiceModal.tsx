@@ -138,7 +138,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ order, onClose }) =>
               </p>
             </div>
             <div className="sm:text-right">
-              <p className="uppercase tracking-wider text-[#7A6332] font-semibold mb-1">Merchant Details</p>
+              <p className="uppercase tracking-wider text-[#7A6332] font-semibold mb-1">Store Details</p>
               <p className="font-semibold">JOY &amp; BITHI</p>
               <p className="text-[#4A463E]">Dhaka, Bangladesh · joyandbithi.com</p>
               <p className="text-[#4A463E]">WhatsApp: +8801334643732 · Telegram: @BDT588</p>

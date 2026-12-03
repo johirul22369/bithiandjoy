@@ -48,14 +48,14 @@ export const SEED_SETTINGS: WebsiteSettings = {
       label: 'bKash (বিকাশ)',
       accountNumber: '01334643732',
       accountType: 'Personal (Send Money)',
-      instructions: 'Send Money to 01334643732 and submit your Transaction ID (TrxID) for automatic AI confirmation.',
+      instructions: 'Send Money to 01334643732 and enter your Transaction ID (TrxID) at checkout.',
     },
     nagad: {
       enabled: true,
       label: 'Nagad (নগদ)',
       accountNumber: '01334643732',
       accountType: 'Personal (Send Money)',
-      instructions: 'Send Money to 01334643732 and submit your Transaction ID (TrxID) for automatic AI confirmation.',
+      instructions: 'Send Money to 01334643732 and enter your Transaction ID (TrxID) at checkout.',
     },
     rocket: {
       enabled: false,

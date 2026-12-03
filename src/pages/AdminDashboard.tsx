@@ -77,7 +77,6 @@ export const AdminDashboard: React.FC = () => {
   const {
     user,
     isAdmin,
-    adminSessionToken,
     products,
     categories,
     firestoreSeeded,
@@ -105,9 +104,9 @@ export const AdminDashboard: React.FC = () => {
   const [quickBanErr, setQuickBanErr] = useState('');
   const [banSaving, setBanSaving] = useState(false);
 
-  // Attach admin-only Firestore listeners only once authenticated & 2FA verified
+  // Attach admin-only Firestore listeners once verified owner/admin is signed in
   useEffect(() => {
-    if (!user || !isAdmin || !adminSessionToken) return;
+    if (!user || !isAdmin) return;
 
     const handleSnapshotErr = (path: string) => (err: unknown) => {
       console.error(`Admin listener error (${path}):`, err);
@@ -158,7 +157,7 @@ export const AdminDashboard: React.FC = () => {
       unsubBanned();
       unsubReviews();
     };
-  }, [user, isAdmin, adminSessionToken]);
+  }, [user, isAdmin]);
 
   const metrics = useMemo(() => {
     const totalRevenue = orders

@@ -55,8 +55,6 @@ interface StoreContextValue {
   user: User | null;
   authReady: boolean;
   isAdmin: boolean;
-  adminSessionToken: string | null;
-  setAdminSessionToken: (token: string | null) => void;
   signInWithGoogle: () => Promise<User | null>;
   signInWithGoogleRedirect: () => Promise<void>;
   authError: string;
@@ -106,33 +104,12 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 const LS_CART_KEY = 'jb_cart_v1';
 const LS_WISHLIST_KEY = 'jb_wishlist_v1';
 const LS_RECENT_KEY = 'jb_recent_v1';
-const SS_ADMIN_SESSION_KEY = 'jb_admin_session_v1';
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [adminSessionToken, setAdminSessionTokenState] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem(SS_ADMIN_SESSION_KEY);
-    } catch {
-      return null;
-    }
-  });
-
-  const setAdminSessionToken = useCallback((token: string | null) => {
-    setAdminSessionTokenState(token);
-    try {
-      if (token) {
-        sessionStorage.setItem(SS_ADMIN_SESSION_KEY, token);
-      } else {
-        sessionStorage.removeItem(SS_ADMIN_SESSION_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
 
   const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
 
@@ -245,7 +222,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } else {
         setIsAdmin(false);
-        setAdminSessionToken(null);
       }
       setAuthReady(true);
     });
@@ -632,7 +608,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const logout = useCallback(async () => {
-    setAdminSessionToken(null);
     await signOut(auth);
   }, []);
 
@@ -915,7 +890,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const resolveMethod = (method: 'cod' | 'bkash' | 'nagad' | 'rocket') => {
       const base = baseMethods[method];
       const live = dbMethods?.[method];
-      const staleInstruction = Boolean(live?.instructions?.includes('when merchant credentials are active'));
+      const staleInstruction = Boolean(
+        live?.instructions?.includes('when merchant credentials are active') ||
+          live?.instructions?.includes('automatic AI confirmation')
+      );
       if (!live) return base;
       return {
         ...base,
@@ -951,8 +929,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     user,
     authReady,
     isAdmin,
-    adminSessionToken,
-    setAdminSessionToken,
     signInWithGoogle,
     signInWithGoogleRedirect,
     authError,

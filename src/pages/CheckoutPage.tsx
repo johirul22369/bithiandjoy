@@ -5,17 +5,12 @@ import {
   CheckCircle2,
   Copy,
   FileText,
-  Lock,
   ShieldCheck,
-  Sparkles,
   Tag,
   Truck,
-  Upload,
-  X,
 } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { compressImageForAiCheck } from '../lib/storageUpload';
 import { useStore } from '../context/StoreContext';
 import { SEED_COUPONS } from '../data/seedCatalog';
 import {
@@ -27,13 +22,6 @@ import {
 } from '../lib/formatters';
 import { InvoiceModal } from '../components/InvoiceModal';
 import type { Coupon, Order, OrderStatus, PaymentMethod, PaymentStatus } from '../types/ecommerce';
-
-interface GatewayStatusMap {
-  cod: { configured: boolean; manualActive?: boolean; label: string };
-  bkash: { configured: boolean; manualActive?: boolean; defaultNumber?: string; status: string; label: string };
-  nagad: { configured: boolean; manualActive?: boolean; defaultNumber?: string; status: string; label: string };
-  rocket: { configured: boolean; manualActive?: boolean; defaultNumber?: string; status: string; label: string };
-}
 
 export const CheckoutPage: React.FC = () => {
   const {
@@ -61,15 +49,10 @@ export const CheckoutPage: React.FC = () => {
   const [couponMsg, setCouponMsg] = useState('');
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
-  const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusMap | null>(null);
 
-  // Manual wallet + AI Transaction verification fields
+  // Manual wallet transaction fields
   const [trxId, setTrxId] = useState('');
   const [senderMobile, setSenderMobile] = useState('');
-  const [smsText, setSmsText] = useState('');
-  const [proofPreviewUrl, setProofPreviewUrl] = useState('');
-  const [proofBase64, setProofBase64] = useState('');
-  const [proofMimeType, setProofMimeType] = useState('image/jpeg');
   const [copiedNumber, setCopiedNumber] = useState(false);
 
   const [idempotencyKey] = useState(() =>
@@ -110,14 +93,6 @@ export const CheckoutPage: React.FC = () => {
         // non-blocking
       });
   }, [user]);
-
-  // Fetch server-side payment gateway readiness
-  useEffect(() => {
-    fetch('/api/payments/status')
-      .then((r) => r.json())
-      .then((data) => setGatewayStatus(data as GatewayStatusMap))
-      .catch(() => setGatewayStatus(null));
-  }, []);
 
   const activeZones = useMemo(() => deliveryZones.filter((z) => z.isActive), [deliveryZones]);
 
@@ -187,15 +162,13 @@ export const CheckoutPage: React.FC = () => {
 
   const enabledMethods = settings.paymentMethods;
   const selectedToggle = enabledMethods?.[paymentMethod];
-  const selectedServerApiConfigured =
-    paymentMethod !== 'cod' && Boolean(gatewayStatus?.[paymentMethod]?.configured);
   const selectedManualNumber =
     paymentMethod !== 'cod' ? (selectedToggle?.accountNumber?.trim() || '') : '';
 
   const isSelectedMethodReady = useMemo(() => {
     if (paymentMethod === 'cod') return true;
-    return Boolean(selectedManualNumber || selectedServerApiConfigured);
-  }, [paymentMethod, selectedManualNumber, selectedServerApiConfigured]);
+    return Boolean(selectedManualNumber);
+  }, [paymentMethod, selectedManualNumber]);
 
   const handleCopyNumber = async (num: string) => {
     try {
@@ -204,20 +177,6 @@ export const CheckoutPage: React.FC = () => {
       window.setTimeout(() => setCopiedNumber(false), 1800);
     } catch {
       // ignore clipboard errors
-    }
-  };
-
-  const handleProofImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setErrorMsg('');
-    try {
-      const compressed = await compressImageForAiCheck(file);
-      setProofBase64(compressed.base64);
-      setProofMimeType(compressed.mimeType);
-      setProofPreviewUrl(`data:${compressed.mimeType};base64,${compressed.base64}`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to attach payment screenshot.');
     }
   };
 
@@ -243,7 +202,7 @@ export const CheckoutPage: React.FC = () => {
       );
       return;
     }
-    if (paymentMethod !== 'cod' && !selectedServerApiConfigured) {
+    if (paymentMethod !== 'cod') {
       const cleanTrx = trxId.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
       if (cleanTrx.length < 6) {
         setErrorMsg(
@@ -317,79 +276,24 @@ export const CheckoutPage: React.FC = () => {
         return;
       }
 
-      let finalOrderStatus: OrderStatus = 'Order Placed';
-      let finalPaymentStatus: PaymentStatus = paymentMethod === 'cod' ? 'Unpaid (COD)' : 'Pending Verification';
-      let finalPaymentVerified = false;
-      let verifiedTrxId = '';
-      let aiSummary = '';
-      let aiStatus: 'verified' | 'manual_review' | 'not_applicable' = 'not_applicable';
+      const finalOrderStatus: OrderStatus = 'Order Placed';
+      const finalPaymentStatus: PaymentStatus = paymentMethod === 'cod' ? 'Unpaid (COD)' : 'Pending Verification';
+      const finalPaymentVerified = false;
+      let submittedTrxId = '';
 
       if (paymentMethod !== 'cod') {
-        if (selectedServerApiConfigured) {
-          setSubmitPhase(`Connecting to ${paymentMethod.toUpperCase()} gateway...`);
-          const gwRes = await fetch(`/api/payments/${paymentMethod}/create`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              amount: prepData.totalAmount,
-              orderNumber: prepData.orderNumber,
-            }),
-          });
-          const gwData = (await gwRes.json()) as { configured?: boolean; message?: string; error?: string; bkashURL?: string };
-          if (!gwRes.ok) {
-            throw new Error(gwData.message || gwData.error || 'Payment gateway unavailable.');
-          }
-          if (gwData.bkashURL) {
-            window.location.assign(gwData.bkashURL);
-            return;
-          }
-        } else {
-          // AI-Powered Manual Wallet TrxID Verification & Auto-Confirmation
-          setSubmitPhase(`AI verifying ${paymentMethod.toUpperCase()} TrxID...`);
-          const verifyRes = await fetch('/api/payments/verify-manual-trx', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              provider: paymentMethod,
-              trxId: trxId.trim(),
-              senderMobile: senderMobile.trim() || prepData.normalizedPhone || mobile.trim(),
-              smsText: smsText.trim(),
-              proofImageBase64: proofBase64,
-              proofMimeType,
-              expectedAmount: prepData.totalAmount ?? grandTotal,
-              receiverNumber: selectedManualNumber,
-              accountType: selectedToggle?.accountType || 'Personal (Send Money)',
-              orderNumber: prepData.orderNumber,
-            }),
-          });
-
-          const verifyData = (await verifyRes.json()) as {
-            verified?: boolean;
-            error?: string;
-            orderStatus?: OrderStatus;
-            paymentStatus?: PaymentStatus;
-            paymentVerified?: boolean;
-            trxId?: string;
-            summary?: string;
-          };
-
-          if (!verifyRes.ok || !verifyData.verified) {
-            throw new Error(
-              verifyData.error ||
-                'AI could not verify your Transaction ID. Please verify the TrxID and try again.'
-            );
-          }
-
-          finalOrderStatus = 'Order Confirmed';
-          finalPaymentStatus = verifyData.paymentStatus || 'Pending Verification';
-          finalPaymentVerified = Boolean(verifyData.paymentVerified);
-          verifiedTrxId = verifyData.trxId || trxId.trim().toUpperCase();
-          aiSummary = verifyData.summary || `${paymentMethod.toUpperCase()} TrxID ${verifiedTrxId} verified automatically.`;
-          aiStatus = 'verified';
+        const cleanTrx = trxId.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (
+          cleanTrx.length < 6 ||
+          cleanTrx.length > 32 ||
+          /^(123456+|000000+|111111+|AAAAAA+|TEST|FAKE|DEMO|SAMPLE|ABC123)/i.test(cleanTrx)
+        ) {
+          throw new Error('Please enter your real bKash/Nagad Transaction ID (TrxID).');
         }
+        submittedTrxId = cleanTrx;
       }
 
-      setSubmitPhase('Confirming order...');
+      setSubmitPhase('Placing order...');
       const orderId = prepData.orderNumber;
       const trackingId = prepData.trackingLookupId;
       const nowIso = new Date().toISOString();
@@ -399,9 +303,9 @@ export const CheckoutPage: React.FC = () => {
           note:
             paymentMethod === 'cod'
               ? 'Order placed with Cash on Delivery.'
-              : `${paymentMethod.toUpperCase()} TrxID ${verifiedTrxId} verified by AI (${finalPaymentStatus}). Order automatically confirmed.`,
+              : `${paymentMethod.toUpperCase()} TrxID ${submittedTrxId} submitted for manual verification.`,
           timestamp: nowIso,
-          actor: paymentMethod === 'cod' ? (user ? 'customer' : 'guest') : 'ai-payment-verifier',
+          actor: user ? 'customer' : 'guest',
         },
       ];
 
@@ -428,11 +332,8 @@ export const CheckoutPage: React.FC = () => {
         paymentMethod,
         paymentStatus: finalPaymentStatus,
         paymentVerified: finalPaymentVerified,
-        ...(verifiedTrxId ? { gatewayTransactionId: verifiedTrxId } : {}),
+        ...(submittedTrxId ? { gatewayTransactionId: submittedTrxId } : {}),
         ...(cleanSender ? { senderMobile: cleanSender } : {}),
-        ...(aiStatus !== 'not_applicable'
-          ? { aiVerificationStatus: aiStatus, aiVerificationSummary: aiSummary.slice(0, 500) }
-          : {}),
         status: finalOrderStatus,
         statusHistory: initialHistory,
         trackingLookupId: trackingId,
@@ -491,9 +392,7 @@ export const CheckoutPage: React.FC = () => {
             <CheckCircle2 className="w-8 h-8 text-[#166534]" />
           </div>
           <div>
-            <p className="text-xs uppercase tracking-[0.22em] text-[#7A6332]">
-              {placedOrder.status === 'Order Confirmed' ? 'AI Verified · Order Confirmed' : 'Order Received'}
-            </p>
+            <p className="text-xs uppercase tracking-[0.22em] text-[#7A6332]">Order Received</p>
             <h1 className="font-display text-4xl font-semibold text-[#141414] mt-1">
               Thank You, {placedOrder.customerName}
             </h1>
@@ -523,12 +422,6 @@ export const CheckoutPage: React.FC = () => {
               <div className="flex justify-between">
                 <span className="text-[#6B665C]">Transaction ID (TrxID)</span>
                 <span className="font-mono font-semibold text-[#141414]">{placedOrder.gatewayTransactionId}</span>
-              </div>
-            )}
-            {placedOrder.aiVerificationSummary && (
-              <div className="p-2.5 rounded-lg bg-[#F3EFE6] border border-[#E5DEC9] text-[11px] text-[#3D3A35] flex items-start gap-2">
-                <Sparkles className="w-3.5 h-3.5 text-[#C6A25A] shrink-0 mt-0.5" />
-                <span>{placedOrder.aiVerificationSummary}</span>
               </div>
             )}
             <div className="flex justify-between pt-2 border-t border-[#E5DEC9] text-sm font-semibold">
@@ -715,8 +608,8 @@ export const CheckoutPage: React.FC = () => {
             <div className="flex items-center justify-between">
               <h2 className="font-display text-2xl font-semibold text-[#141414]">02. Payment Method (BDT ৳)</h2>
               <span className="inline-flex items-center gap-1 text-xs text-[#6B665C]">
-                <Lock className="w-3.5 h-3.5 text-[#C6A25A]" />
-                AI Verified
+                <ShieldCheck className="w-3.5 h-3.5 text-[#C6A25A]" />
+                Secure Checkout
               </span>
             </div>
 
@@ -724,10 +617,8 @@ export const CheckoutPage: React.FC = () => {
               {(['cod', 'bkash', 'nagad', 'rocket'] as PaymentMethod[]).map((method) => {
                 const toggle = enabledMethods?.[method];
                 if (toggle && !toggle.enabled) return null;
-                const gwInfo = gatewayStatus?.[method];
                 const walletNum = method !== 'cod' ? toggle?.accountNumber?.trim() || '' : '';
-                const isApiReady = method !== 'cod' && Boolean(gwInfo?.configured);
-                const isReady = method === 'cod' || Boolean(walletNum) || isApiReady;
+                const isReady = method === 'cod' || Boolean(walletNum);
                 if (method === 'rocket' && !isReady) return null;
 
                 return (
@@ -764,9 +655,7 @@ export const CheckoutPage: React.FC = () => {
                               ? 'Active'
                               : walletNum
                                 ? `Active · ${walletNum}`
-                                : isApiReady
-                                  ? 'Active'
-                                  : 'Pending Number Setup'}
+                                : 'Pending Number Setup'}
                           </span>
                         </div>
                         <p className="text-xs text-[#6B665C] mt-1">
@@ -775,8 +664,8 @@ export const CheckoutPage: React.FC = () => {
                       </div>
                     </label>
 
-                    {/* Manual Wallet Number + AI Transaction ID Verification Panel */}
-                    {paymentMethod === method && method !== 'cod' && walletNum && !isApiReady && (
+                    {/* Manual Wallet Number & Transaction ID Panel */}
+                    {paymentMethod === method && method !== 'cod' && walletNum && (
                       <div className="px-4 pb-4 pt-2 border-t border-[#E5DEC9]/80 space-y-4">
                         <div className="p-4 rounded-xl bg-white border border-[#E5DEC9] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div>
@@ -840,59 +729,9 @@ export const CheckoutPage: React.FC = () => {
                           </div>
                         </div>
 
-                        <div>
-                          <label className="block text-xs font-medium text-[#3D3A35] mb-1">
-                            Confirmation SMS Text (Optional — Helps AI verify &amp; mark Paid faster)
-                          </label>
-                          <textarea
-                            rows={2}
-                            maxLength={1200}
-                            value={smsText}
-                            onChange={(e) => setSmsText(e.target.value)}
-                            placeholder={`Paste your ${method.toUpperCase()} confirmation SMS here (optional)...`}
-                            className="w-full px-3 py-2 text-xs bg-white border border-[#E5DEC9] rounded-lg focus:outline-none focus:border-[#C6A25A]"
-                          />
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white border border-[#E5DEC9] rounded-lg cursor-pointer hover:border-[#141414]">
-                            <Upload className="w-3.5 h-3.5 text-[#C6A25A]" />
-                            <span>{proofPreviewUrl ? 'Change Payment Screenshot' : 'Attach Payment Screenshot (Optional)'}</span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={handleProofImagePick}
-                              className="hidden"
-                            />
-                          </label>
-
-                          {proofPreviewUrl && (
-                            <div className="flex items-center gap-2">
-                              <img
-                                src={proofPreviewUrl}
-                                alt="Payment receipt preview"
-                                className="w-10 h-10 object-cover rounded border border-[#E5DEC9]"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setProofPreviewUrl('');
-                                  setProofBase64('');
-                                }}
-                                aria-label="Remove screenshot"
-                                className="p-1 text-red-700 hover:bg-red-50 rounded"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        <p className="text-[11px] text-[#524E46] flex items-center gap-1.5">
-                          <Sparkles className="w-3.5 h-3.5 text-[#C6A25A] shrink-0" />
-                          <span>
-                            AI verifies your {method.toUpperCase()} TrxID automatically upon submission and confirms your order right away.
-                          </span>
+                        <p className="text-[11px] text-[#524E46]">
+                          আপনার {method.toUpperCase()} Transaction ID (TrxID) দিয়ে অর্ডার সাবমিট করুন। আমাদের টিম
+                          যাচাই করে অর্ডার কনফার্ম করবে।
                         </p>
                       </div>
                     )}
@@ -990,15 +829,13 @@ export const CheckoutPage: React.FC = () => {
             className="w-full py-3.5 px-6 bg-[#141414] text-[#FAF8F4] text-xs font-semibold uppercase tracking-[0.16em] rounded-lg hover:bg-[#2A2A2A] transition-colors disabled:opacity-50"
           >
             {submitting
-              ? submitPhase || 'Verifying & Confirming Order...'
-              : paymentMethod === 'cod'
-                ? `Place Order · ${formatBDT(grandTotal)}`
-                : `Verify TrxID & Confirm Order · ${formatBDT(grandTotal)}`}
+              ? submitPhase || 'Placing Order...'
+              : `Place Order · ${formatBDT(grandTotal)}`}
           </button>
 
           <p className="text-[11px] text-[#6B665C] flex items-center justify-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[#C6A25A]" />
-            <span>Idempotent order protection · AI-verified TrxID auto-confirmation</span>
+            <span>Idempotent order protection · Manual payment verification</span>
           </p>
         </aside>
       </form>

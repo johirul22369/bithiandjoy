@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Ban, CheckCircle2, FileText, KeyRound, Plus, Search, Shield, Trash2, XCircle } from 'lucide-react';
+import { Ban, CheckCircle2, FileText, Plus, Search, Shield, Trash2, XCircle } from 'lucide-react';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { uploadBrandAsset } from '../lib/storageUpload';
@@ -447,9 +447,6 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
                   TrxID: <strong>{selectedOrder.gatewayTransactionId}</strong>
                   {selectedOrder.senderMobile ? ` (From ${selectedOrder.senderMobile})` : ''}
                 </p>
-              )}
-              {selectedOrder.aiVerificationSummary && (
-                <p className="text-[11px] text-[#166534] mt-0.5">{selectedOrder.aiVerificationSummary}</p>
               )}
             </div>
             <span className="text-sm font-semibold tabular-nums">{formatBDT(selectedOrder.totalAmount)}</span>
@@ -1422,7 +1419,6 @@ export const AdminSettingsPanel: React.FC = () => {
   const { settings, deliveryZones, user } = useStore();
   const [form, setForm] = useState(settings);
   const [zones, setZones] = useState(deliveryZones);
-  const [gwStatus, setGwStatus] = useState<Record<string, { configured?: boolean }> | null>(null);
   const [savedNotice, setSavedNotice] = useState('');
   const [settingsErr, setSettingsErr] = useState('');
 
@@ -1433,13 +1429,6 @@ export const AdminSettingsPanel: React.FC = () => {
   useEffect(() => {
     setZones(deliveryZones);
   }, [deliveryZones]);
-
-  useEffect(() => {
-    fetch('/api/payments/status')
-      .then((r) => r.json())
-      .then((d) => setGwStatus(d))
-      .catch(() => {});
-  }, []);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1678,19 +1667,19 @@ export const AdminSettingsPanel: React.FC = () => {
           <h3 className="text-xs uppercase tracking-[0.16em] font-semibold text-[#7A6332]">
             Bangladesh Payment Methods &amp; Wallet Numbers (BDT ৳)
           </h3>
+          <p className="text-xs text-[#524E46]">
+            পার্সোনাল বিকাশ বা নগদ নম্বর (Send Money) ব্যবহার করলে কোনো মার্চেন্ট অ্যাকাউন্টের প্রয়োজন নেই।
+          </p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {(['cod', 'bkash', 'nagad', 'rocket'] as PaymentMethod[]).map((method) => {
               const toggle = form.paymentMethods?.[method];
-              const serverReady = Boolean(gwStatus?.[method]?.configured);
               const walletNum = toggle?.accountNumber?.trim() || '';
               const activeMode =
                 method === 'cod'
                   ? 'Active on Checkout'
                   : walletNum
-                    ? `Active Number: ${walletNum} (AI TrxID Verification)`
-                    : serverReady
-                      ? 'Server API Ready'
-                      : 'Add Number to Enable';
+                    ? `Active Number: ${walletNum} (Manual TrxID Payment)`
+                    : 'Add Number to Enable';
 
               return (
                 <div
@@ -1700,7 +1689,7 @@ export const AdminSettingsPanel: React.FC = () => {
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <p className="font-semibold text-sm text-[#141414]">{toggle?.label || method.toUpperCase()}</p>
-                      <p className={method === 'cod' || walletNum || serverReady ? 'text-[#166534]' : 'text-[#9A3412]'}>
+                      <p className={method === 'cod' || walletNum ? 'text-[#166534]' : 'text-[#9A3412]'}>
                         {activeMode}
                       </p>
                     </div>
@@ -1848,58 +1837,12 @@ export const AdminSettingsPanel: React.FC = () => {
 // 5. AUDIT LOGS & RBAC SECURITY
 // ============================================================================
 export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditLogs }) => {
-  const { user, adminSessionToken } = useStore();
+  const { user } = useStore();
   const [adminUid, setAdminUid] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminName, setAdminName] = useState('');
   const [msg, setMsg] = useState('');
   const [grantErr, setGrantErr] = useState('');
-
-  const [newPasscode, setNewPasscode] = useState('');
-  const [confirmPasscode, setConfirmPasscode] = useState('');
-  const [passMsg, setPassMsg] = useState('');
-  const [passErr, setPassErr] = useState('');
-  const [changingPass, setChangingPass] = useState(false);
-
-  const handleChangePasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPassMsg('');
-    setPassErr('');
-    if (newPasscode.length < 8) {
-      setPassErr('Passcode must be at least 8 characters.');
-      return;
-    }
-    if (newPasscode !== confirmPasscode) {
-      setPassErr('Passcodes do not match.');
-      return;
-    }
-    if (!user || !adminSessionToken) return;
-    setChangingPass(true);
-    try {
-      const idToken = await user.getIdToken();
-      const res = await fetch('/api/admin/auth/change-passcode', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-          'x-admin-session': adminSessionToken,
-        },
-        body: JSON.stringify({ newPasscode }),
-      });
-      const data = (await res.json()) as { success?: boolean; error?: string };
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to update admin passcode.');
-      }
-      await logAudit(user.uid, user.email || '', 'RESET_ADMIN_PASSCODE', 'admins', user.uid, 'Owner updated dashboard passcode');
-      setNewPasscode('');
-      setConfirmPasscode('');
-      setPassMsg('Admin dashboard passcode updated cleanly.');
-    } catch (err) {
-      setPassErr(err instanceof Error ? err.message : 'Unable to update passcode.');
-    } finally {
-      setChangingPass(false);
-    }
-  };
 
   const handleGrantAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1912,7 +1855,7 @@ export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditL
         email: adminEmail.trim().toLowerCase(),
         displayName: adminName.trim() || 'Store Manager',
         role: 'manager',
-        twoFactorEnabled: true,
+        twoFactorEnabled: false,
         createdAt: serverTimestamp(),
       });
       await logAudit(user.uid, user.email || '', 'GRANT_ADMIN', 'admins', adminUid.trim(), `Granted manager role to ${adminEmail}`);
@@ -1925,99 +1868,18 @@ export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditL
     }
   };
 
-  const [envStatus, setEnvStatus] = useState<{
-    isEnvPasscodeConfigured?: boolean;
-    isEnvTotpConfigured?: boolean;
-    isEnvTotpValid?: boolean;
-    isSessionSecretConfigured?: boolean;
-    runningOnVercel?: boolean;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!user) return;
-    user
-      .getIdToken()
-      .then((t) => fetch('/api/admin/auth/status', { headers: { Authorization: `Bearer ${t}` } }))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d) setEnvStatus(d);
-      })
-      .catch(() => {});
-  }, [user]);
-
   return (
     <div className="space-y-6">
-      <div className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-3">
+      <div className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-2">
         <h2 className="font-display text-2xl font-semibold flex items-center gap-2">
           <Shield className="w-5 h-5 text-[#C6A25A]" />
-          <span>Vercel &amp; Environment Security Sync Status</span>
+          <span>Owner Google Sign-In Access</span>
         </h2>
         <p className="text-xs text-[#524E46] leading-relaxed">
-          লাইভ ভার্সেল সাইটে নির্বিঘ্নে লগইন চালু রাখতে Vercel Settings -&gt; Environment Variables-এ{' '}
-          <code>ADMIN_PASSCODE</code>, <code>ADMIN_TOTP_SECRET</code> এবং <code>SESSION_SECRET</code>{' '}
-          বসিয়ে Redeploy করুন এবং Firebase Authentication -&gt; Authorized Domains-এ আপনার ডোমেইন যোগ করুন।
+          অ্যাডমিন প্যানেলটি আপনার অনুমোদিত Google অ্যাকাউন্ট এবং Firebase Security Rules দ্বারা সুরক্ষিত।
+          এখন পাসকোড বা 2FA কোড ছাড়াই সরাসরি মালিকানাধীন Google অ্যাকাউন্ট দিয়ে লগইন করা যাবে।
         </p>
-        {envStatus && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono pt-1">
-            <div className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E5DEC9] flex items-center justify-between">
-              <span>ADMIN_PASSCODE</span>
-              <span className={envStatus.isEnvPasscodeConfigured ? 'text-[#166534] font-semibold' : 'text-[#9A3412]'}>
-                {envStatus.isEnvPasscodeConfigured ? 'Env Synced' : 'Local / Unset'}
-              </span>
-            </div>
-            <div className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E5DEC9] flex items-center justify-between">
-              <span>ADMIN_TOTP_SECRET</span>
-              <span className={envStatus.isEnvTotpValid ? 'text-[#166534] font-semibold' : 'text-[#9A3412]'}>
-                {envStatus.isEnvTotpValid ? 'Valid Base32' : envStatus.isEnvTotpConfigured ? 'Invalid Format' : 'Local / Unset'}
-              </span>
-            </div>
-            <div className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E5DEC9] flex items-center justify-between">
-              <span>SESSION_SECRET</span>
-              <span className={envStatus.isSessionSecretConfigured ? 'text-[#166534] font-semibold' : 'text-[#9A3412]'}>
-                {envStatus.isSessionSecretConfigured ? 'Synced' : 'Recommended'}
-              </span>
-            </div>
-          </div>
-        )}
       </div>
-
-      <form onSubmit={handleChangePasscode} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-4">
-        <h2 className="font-display text-2xl font-semibold flex items-center gap-2">
-          <KeyRound className="w-5 h-5 text-[#C6A25A]" />
-          <span>Reset Admin Dashboard Passcode</span>
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input
-            type="password"
-            required
-            minLength={8}
-            value={newPasscode}
-            onChange={(e) => setNewPasscode(e.target.value)}
-            placeholder="New Admin Passcode (min 8 chars)"
-            className="px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg"
-          />
-          <input
-            type="password"
-            required
-            minLength={8}
-            value={confirmPasscode}
-            onChange={(e) => setConfirmPasscode(e.target.value)}
-            placeholder="Confirm New Passcode"
-            className="px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="submit"
-            disabled={changingPass}
-            className="px-4 py-2 bg-[#141414] text-white text-xs font-semibold rounded-lg"
-          >
-            {changingPass ? 'Updating...' : 'Update Admin Passcode'}
-          </button>
-          {passMsg && <span className="text-xs text-[#166534] font-medium">{passMsg}</span>}
-          {passErr && <span className="text-xs text-red-700 font-medium">{passErr}</span>}
-        </div>
-      </form>
 
       <form onSubmit={handleGrantAdmin} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-4">
         <h2 className="font-display text-2xl font-semibold flex items-center gap-2">

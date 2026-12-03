@@ -3,8 +3,6 @@ import { auth, storage } from './firebase';
 
 export type StorageFolder = 'products' | 'videos' | 'categories' | 'banners' | 'branding';
 
-const ADMIN_SESSION_STORAGE_KEY = 'jb_admin_session_v1';
-
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -32,11 +30,8 @@ async function uploadToServerFallback(file: File, folder: StorageFolder, isVideo
   }
 
   const currentUser = auth.currentUser;
-  const sessionToken =
-    typeof window !== 'undefined' ? window.sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY) || '' : '';
-
-  if (!currentUser || !sessionToken) {
-    throw new Error('Verified owner session required to upload media.');
+  if (!currentUser) {
+    throw new Error('Verified owner sign-in required to upload media.');
   }
 
   const idToken = await currentUser.getIdToken();
@@ -48,7 +43,6 @@ async function uploadToServerFallback(file: File, folder: StorageFolder, isVideo
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
-      'x-admin-session': sessionToken,
     },
     body: JSON.stringify({
       folder,
@@ -103,33 +97,4 @@ export async function uploadMultipleProductImages(files: FileList | File[]): Pro
     urls.push(url);
   }
   return urls;
-}
-
-export async function compressImageForAiCheck(file: File): Promise<{ base64: string; mimeType: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read payment screenshot.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format.'));
-      img.onload = () => {
-        const maxDim = 1024;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Unable to process image canvas.'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        const base64 = dataUrl.split(',')[1] || '';
-        resolve({ base64, mimeType: 'image/jpeg' });
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
 }
