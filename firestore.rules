@@ -35,10 +35,12 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'joykhanjoy22369@gmail.com' ||
-        request.auth.token.email == 'asjoy22369@gmail.com'
-      );
+      return isVerifiedUser() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string && (
+          request.auth.token.email.lower() == 'joykhanjoy22369@gmail.com' ||
+          request.auth.token.email.lower() == 'asjoy22369@gmail.com'
+        );
     }
 
     function isAdmin() {
@@ -454,7 +456,7 @@ service cloud.firestore {
       allow get: if isValidId(subcategoryId);
       allow list: if true;
       allow create: if isValidId(subcategoryId) && isAdmin() && isValidSubcategory(incoming()) &&
-        exists(/databases/$(database)/documents/categories/$(incoming().categoryId)) &&
+        existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId)) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(subcategoryId) && isAdmin() && isValidSubcategory(incoming()) &&
         incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
