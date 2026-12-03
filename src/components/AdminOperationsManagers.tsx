@@ -1229,6 +1229,15 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
         flashSaleActive: flashActive,
         flashSaleTitle: flashTitle.trim(),
         flashSaleEndsAt: flashEnd ? new Date(flashEnd).toISOString() : settings.flashSaleEndsAt || '',
+        ...(typeof settings.productsInitialized === 'boolean'
+          ? { productsInitialized: settings.productsInitialized }
+          : {}),
+        ...(typeof settings.categoriesInitialized === 'boolean'
+          ? { categoriesInitialized: settings.categoriesInitialized }
+          : {}),
+        ...(typeof settings.bannersInitialized === 'boolean'
+          ? { bannersInitialized: settings.bannersInitialized }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       await logAudit(user.uid, user.email || '', 'UPDATE_FLASH_SALE', 'websiteSettings', 'main', `Flash sale active=${flashActive}`);
@@ -1451,6 +1460,15 @@ export const AdminSettingsPanel: React.FC = () => {
         flashSaleActive: Boolean(form.flashSaleActive),
         flashSaleTitle: form.flashSaleTitle || '',
         flashSaleEndsAt: form.flashSaleEndsAt || '',
+        ...(typeof settings.productsInitialized === 'boolean'
+          ? { productsInitialized: settings.productsInitialized }
+          : {}),
+        ...(typeof settings.categoriesInitialized === 'boolean'
+          ? { categoriesInitialized: settings.categoriesInitialized }
+          : {}),
+        ...(typeof settings.bannersInitialized === 'boolean'
+          ? { bannersInitialized: settings.bannersInitialized }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       await logAudit(user.uid, user.email || '', 'UPDATE_SETTINGS', 'websiteSettings', 'main', 'Updated branding, payment toggles & WhatsApp/Telegram contact settings');

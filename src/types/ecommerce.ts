@@ -151,6 +151,9 @@ export interface WebsiteSettings {
   flashSaleActive?: boolean;
   flashSaleTitle?: string;
   flashSaleEndsAt?: string;
+  productsInitialized?: boolean;
+  categoriesInitialized?: boolean;
+  bannersInitialized?: boolean;
   updatedAt?: unknown;
 }
 

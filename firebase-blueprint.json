@@ -338,6 +338,9 @@
         "flashSaleActive": { "type": "boolean" },
         "flashSaleTitle": { "type": "string", "maxLength": 120 },
         "flashSaleEndsAt": { "type": "string", "maxLength": 64 },
+        "productsInitialized": { "type": "boolean" },
+        "categoriesInitialized": { "type": "boolean" },
+        "bannersInitialized": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["brandName", "tagline", "whatsappNumber", "telegramUsername", "telegramUrl", "supportEmail", "updatedAt"]

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Edit3, Film, Images, Plus, Star, Trash2, Upload, X } from 'lucide-react';
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { uploadBrandAsset, uploadMultipleProductImages } from '../lib/storageUpload';
 import { isSafeHttpUrl, parseVideoUrl } from '../lib/videoEmbed';
@@ -30,7 +30,15 @@ function getCatalogErr(err: unknown, fallback: string): string {
 // 1. PRODUCT MANAGER
 // ============================================================================
 export const AdminProductsPanel: React.FC = () => {
-  const { products, categories, subcategories, user } = useStore();
+  const {
+    products,
+    categories,
+    subcategories,
+    user,
+    saveProductToCatalog,
+    removeProductFromCatalog,
+    syncStarterCatalog,
+  } = useStore();
   const [editing, setEditing] = useState<Partial<Product> | null>(null);
   const [sizesInput, setSizesInput] = useState('S, M, L, XL');
   const [colorsInput, setColorsInput] = useState('Charcoal, Ivory');
@@ -39,12 +47,18 @@ export const AdminProductsPanel: React.FC = () => {
   const [uploadingImages, setUploadingImages] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmEditDelete, setConfirmEditDelete] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [listNotice, setListNotice] = useState('');
 
   const openNew = () => {
     const defaultCat = categories[0];
     setErrorMsg('');
+    setConfirmEditDelete(false);
+    setConfirmDeleteId(null);
     setEditing({
       title: '',
       description: '',
@@ -72,6 +86,8 @@ export const AdminProductsPanel: React.FC = () => {
 
   const openEdit = (p: Product) => {
     setErrorMsg('');
+    setConfirmEditDelete(false);
+    setConfirmDeleteId(null);
     setEditing(p);
     setSizesInput(p.sizes.join(', '));
     setColorsInput(p.colors.join(', '));
@@ -213,21 +229,13 @@ export const AdminProductsPanel: React.FC = () => {
       ratingAvg: editing.ratingAvg ?? 4.9,
       ratingCount: editing.ratingCount ?? 0,
       soldCount: editing.soldCount ?? 0,
-      createdAt: editing.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      ...(editing.createdAt ? { createdAt: editing.createdAt } : {}),
     };
 
     try {
-      await setDoc(doc(db, 'products', id), payload);
-      await logAdminAudit(
-        user.uid,
-        user.email || '',
-        editing.id ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT',
-        'products',
-        id,
-        `${editing.id ? 'Updated' : 'Created'} product "${payload.title}" (${payload.sku})`
-      );
+      await saveProductToCatalog(id, payload, !editing.id);
       setEditing(null);
+      setConfirmEditDelete(false);
       setListNotice(`Saved product "${payload.title}".`);
     } catch (err) {
       setErrorMsg(getCatalogErr(err, 'Unable to save product. Check required fields and permissions.'));
@@ -237,15 +245,36 @@ export const AdminProductsPanel: React.FC = () => {
   };
 
   const handleDelete = async (p: Product) => {
-    if (!user) return;
+    if (!user || deletingId) return;
     setListNotice('');
     setErrorMsg('');
+    setDeletingId(p.id);
     try {
-      await deleteDoc(doc(db, 'products', p.id));
-      await logAdminAudit(user.uid, user.email || '', 'DELETE_PRODUCT', 'products', p.id, `Deleted "${p.title}"`);
-      setListNotice(`Deleted "${p.title}".`);
+      await removeProductFromCatalog(p);
+      if (editing?.id === p.id) {
+        setEditing(null);
+      }
+      setConfirmDeleteId(null);
+      setConfirmEditDelete(false);
+      setListNotice(`Removed "${p.title}" from catalog.`);
     } catch (err) {
-      setErrorMsg(getCatalogErr(err, 'Unable to delete product.'));
+      setErrorMsg(getCatalogErr(err, 'Unable to delete product. Check your admin permissions.'));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleRestoreStarter = async () => {
+    setRestoring(true);
+    setErrorMsg('');
+    setListNotice('');
+    try {
+      const added = await syncStarterCatalog();
+      setListNotice(added > 0 ? `Restored ${added} starter catalog items.` : 'All starter items are already live.');
+    } catch (err) {
+      setErrorMsg(getCatalogErr(err, 'Unable to restore starter products.'));
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -562,89 +591,249 @@ export const AdminProductsPanel: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex items-center gap-3 pt-2">
-            <button
-              type="submit"
-              disabled={saving || uploadingImages || uploadingVideo}
-              className="px-5 py-2 bg-[#141414] text-white text-xs font-semibold rounded-lg disabled:opacity-50"
-            >
-              {saving ? 'Saving...' : 'Save Product'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditing(null)}
-              className="px-4 py-2 bg-[#F3EFE6] text-xs font-medium rounded-lg"
-            >
-              Cancel
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex items-center gap-3">
+              <button
+                type="submit"
+                disabled={saving || uploadingImages || uploadingVideo || Boolean(deletingId)}
+                className="px-5 py-2 bg-[#141414] text-white text-xs font-semibold rounded-lg disabled:opacity-50"
+              >
+                {saving ? 'Saving...' : 'Save Product'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(null);
+                  setConfirmEditDelete(false);
+                }}
+                className="px-4 py-2 bg-[#F3EFE6] text-xs font-medium rounded-lg"
+              >
+                Cancel
+              </button>
+            </div>
+
+            {editing.id && (
+              <div className="flex items-center gap-2">
+                {confirmEditDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={deletingId === editing.id}
+                      onClick={() => handleDelete(editing as Product)}
+                      className="px-3.5 py-2 bg-red-700 text-white text-xs font-semibold rounded-lg disabled:opacity-50"
+                    >
+                      {deletingId === editing.id ? 'Removing...' : 'Confirm Remove'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEditDelete(false)}
+                      className="px-3 py-2 bg-[#F3EFE6] text-xs font-medium rounded-lg"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEditDelete(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-50 text-red-700 border border-red-200 text-xs font-semibold rounded-lg hover:bg-red-100"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove Product</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </form>
       )}
 
-      <div className="bg-white border border-[#E5DEC9] rounded-xl overflow-x-auto">
-        <table className="w-full text-xs text-left border-collapse tabular-nums">
-          <thead>
-            <tr className="border-b border-[#E5DEC9] bg-[#FAF8F4] text-[#7A6332]">
-              <th className="py-3 px-4">Product</th>
-              <th className="py-3 px-4">SKU</th>
-              <th className="py-3 px-4">Category</th>
-              <th className="py-3 px-4 text-right">Price</th>
-              <th className="py-3 px-4 text-right">Stock</th>
-              <th className="py-3 px-4 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#F2EDE2]">
+      {products.length === 0 ? (
+        <div className="bg-white border border-[#E5DEC9] rounded-xl p-8 text-center space-y-4">
+          <p className="text-sm font-semibold text-[#141414]">No products in your catalog</p>
+          <p className="text-xs text-[#6B665C]">
+            Add a new product or restore the starter Bangladesh catalog items anytime.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={openNew}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#141414] text-white text-xs font-semibold rounded-lg"
+            >
+              <Plus className="w-4 h-4 text-[#C6A25A]" />
+              <span>Add Product</span>
+            </button>
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={handleRestoreStarter}
+              className="px-4 py-2 bg-[#FAF8F4] border border-[#E5DEC9] text-xs font-semibold rounded-lg hover:border-[#141414] disabled:opacity-50"
+            >
+              {restoring ? 'Restoring...' : 'Restore Starter Products'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Mobile Product Cards (360px friendly, visible Edit & Remove actions without horizontal scrolling) */}
+          <div className="md:hidden space-y-3">
             {products.map((p) => (
-              <tr key={p.id} className="hover:bg-[#FAF8F4]/70">
-                <td className="py-3 px-4 flex items-center gap-3">
+              <div key={p.id} className="bg-white border border-[#E5DEC9] rounded-xl p-4 space-y-3">
+                <div className="flex items-start gap-3">
                   <img
                     src={p.images[0]}
                     alt={p.title}
                     referrerPolicy="no-referrer"
-                    className="w-10 h-10 object-cover rounded bg-[#F2EDE2] shrink-0"
+                    className="w-14 h-14 object-cover rounded-lg bg-[#F2EDE2] shrink-0"
                   />
-                  <div>
-                    <p className="font-semibold text-[#141414]">{p.title}</p>
-                    <p className="text-[11px] text-[#6B665C]">
-                      {p.isAvailable ? 'Active' : 'Hidden'} · {p.images.length} photos
-                      {p.videoUrl ? ' · Video' : ''}
-                      {p.isFlashSale ? ' · Flash Sale' : ''}
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-sm text-[#141414] leading-snug">{p.title}</p>
+                    <p className="text-[11px] font-mono text-[#7A6332] mt-0.5">
+                      {p.sku} · {p.categoryName}
                     </p>
+                    <div className="flex items-center justify-between gap-2 mt-1.5 text-xs tabular-nums">
+                      <span className="font-semibold text-[#141414]">
+                        {formatBDT(p.discountPrice > 0 ? p.discountPrice : p.regularPrice)}
+                      </span>
+                      <span className={`font-semibold ${p.stock <= 5 ? 'text-red-700' : 'text-[#524E46]'}`}>
+                        Stock: {p.stock}
+                      </span>
+                    </div>
                   </div>
-                </td>
-                <td className="py-3 px-4 font-mono">{p.sku}</td>
-                <td className="py-3 px-4">{p.categoryName}</td>
-                <td className="py-3 px-4 text-right font-semibold">
-                  {formatBDT(p.discountPrice > 0 ? p.discountPrice : p.regularPrice)}
-                </td>
-                <td className={`py-3 px-4 text-right font-semibold ${p.stock <= 5 ? 'text-red-700' : ''}`}>
-                  {p.stock}
-                </td>
-                <td className="py-3 px-4 text-right">
-                  <div className="inline-flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(p)}
-                      aria-label="Edit product"
-                      className="p-1.5 hover:bg-[#EFE9DC] rounded"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(p)}
-                      aria-label="Delete product"
-                      className="p-1.5 hover:bg-red-50 text-red-700 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
+                </div>
+
+                <div className="flex items-center gap-2 pt-2 border-t border-[#F2EDE2]">
+                  {confirmDeleteId === p.id ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={deletingId === p.id}
+                        onClick={() => handleDelete(p)}
+                        className="flex-1 py-2 px-3 bg-red-700 text-white text-xs font-semibold rounded-lg disabled:opacity-50"
+                      >
+                        {deletingId === p.id ? 'Removing...' : 'Confirm Remove'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="py-2 px-3 bg-[#F3EFE6] text-xs font-medium rounded-lg"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(p)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-[#FAF8F4] border border-[#E5DEC9] rounded-lg text-xs font-semibold hover:border-[#141414]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(p.id)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-semibold hover:bg-red-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </div>
+
+          {/* Desktop Product Table */}
+          <div className="hidden md:block bg-white border border-[#E5DEC9] rounded-xl overflow-x-auto">
+            <table className="w-full text-xs text-left border-collapse tabular-nums">
+              <thead>
+                <tr className="border-b border-[#E5DEC9] bg-[#FAF8F4] text-[#7A6332]">
+                  <th className="py-3 px-4">Product</th>
+                  <th className="py-3 px-4">SKU</th>
+                  <th className="py-3 px-4">Category</th>
+                  <th className="py-3 px-4 text-right">Price</th>
+                  <th className="py-3 px-4 text-right">Stock</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F2EDE2]">
+                {products.map((p) => (
+                  <tr key={p.id} className="hover:bg-[#FAF8F4]/70">
+                    <td className="py-3 px-4 flex items-center gap-3">
+                      <img
+                        src={p.images[0]}
+                        alt={p.title}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 object-cover rounded bg-[#F2EDE2] shrink-0"
+                      />
+                      <div>
+                        <p className="font-semibold text-[#141414]">{p.title}</p>
+                        <p className="text-[11px] text-[#6B665C]">
+                          {p.isAvailable ? 'Active' : 'Hidden'} · {p.images.length} photos
+                          {p.videoUrl ? ' · Video' : ''}
+                          {p.isFlashSale ? ' · Flash Sale' : ''}
+                        </p>
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 font-mono">{p.sku}</td>
+                    <td className="py-3 px-4">{p.categoryName}</td>
+                    <td className="py-3 px-4 text-right font-semibold">
+                      {formatBDT(p.discountPrice > 0 ? p.discountPrice : p.regularPrice)}
+                    </td>
+                    <td className={`py-3 px-4 text-right font-semibold ${p.stock <= 5 ? 'text-red-700' : ''}`}>
+                      {p.stock}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      {confirmDeleteId === p.id ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingId === p.id}
+                            onClick={() => handleDelete(p)}
+                            className="px-2.5 py-1 bg-red-700 text-white rounded font-semibold disabled:opacity-50"
+                          >
+                            {deletingId === p.id ? 'Removing...' : 'Confirm Remove'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 bg-[#F3EFE6] rounded"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(p)}
+                            aria-label="Edit product"
+                            className="p-1.5 hover:bg-[#EFE9DC] rounded"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(p.id)}
+                            aria-label="Delete product"
+                            className="inline-flex items-center gap-1 px-2 py-1 hover:bg-red-50 text-red-700 rounded font-medium"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </div>
   );
 };
@@ -653,10 +842,12 @@ export const AdminProductsPanel: React.FC = () => {
 // 2. DYNAMIC CATEGORY & SUBCATEGORY MANAGER
 // ============================================================================
 export const AdminCategoriesPanel: React.FC = () => {
-  const { categories, subcategories, user } = useStore();
+  const { categories, subcategories, user, saveCategoryToCatalog, removeCategoryFromCatalog } = useStore();
   const [editingCat, setEditingCat] = useState<Partial<Category> | null>(null);
   const [subName, setSubName] = useState('');
   const [subCatId, setSubCatId] = useState(categories[0]?.id || '');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [catError, setCatError] = useState('');
   const [catNotice, setCatNotice] = useState('');
 
@@ -685,12 +876,10 @@ export const AdminCategoriesPanel: React.FC = () => {
       bannerUrl: (editingCat.bannerUrl || '').trim(),
       sortOrder: Number(editingCat.sortOrder ?? categories.length + 1),
       isActive: editingCat.isActive !== false,
-      createdAt: editingCat.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      ...(editingCat.createdAt ? { createdAt: editingCat.createdAt } : {}),
     };
     try {
-      await setDoc(doc(db, 'categories', id), payload);
-      await logAdminAudit(user.uid, user.email || '', 'SAVE_CATEGORY', 'categories', id, `Saved category "${payload.name}"`);
+      await saveCategoryToCatalog(id, payload, !editingCat.id);
       setEditingCat(null);
       setCatNotice(`Saved category "${payload.name}".`);
     } catch (err) {
@@ -699,15 +888,18 @@ export const AdminCategoriesPanel: React.FC = () => {
   };
 
   const handleDeleteCategory = async (cat: Category) => {
-    if (!user) return;
+    if (!user || deletingId) return;
     setCatError('');
     setCatNotice('');
+    setDeletingId(cat.id);
     try {
-      await deleteDoc(doc(db, 'categories', cat.id));
-      await logAdminAudit(user.uid, user.email || '', 'DELETE_CATEGORY', 'categories', cat.id, `Deleted category "${cat.name}"`);
+      await removeCategoryFromCatalog(cat);
+      setConfirmDeleteId(null);
       setCatNotice(`Deleted category "${cat.name}".`);
     } catch (err) {
       setCatError(getCatalogErr(err, 'Unable to delete category.'));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -726,18 +918,20 @@ export const AdminCategoriesPanel: React.FC = () => {
       if (!parentSnap.exists()) {
         const parentObj = categories.find((c) => c.id === subCatId);
         if (parentObj) {
-          await setDoc(parentRef, {
-            name: parentObj.name,
-            slug: parentObj.slug,
-            parentGroup: parentObj.parentGroup,
-            description: parentObj.description || '',
-            imageUrl: parentObj.imageUrl || '',
-            bannerUrl: parentObj.bannerUrl || '',
-            sortOrder: Number(parentObj.sortOrder ?? 1),
-            isActive: parentObj.isActive !== false,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await saveCategoryToCatalog(
+            subCatId,
+            {
+              name: parentObj.name,
+              slug: parentObj.slug,
+              parentGroup: parentObj.parentGroup,
+              description: parentObj.description || '',
+              imageUrl: parentObj.imageUrl || '',
+              bannerUrl: parentObj.bannerUrl || '',
+              sortOrder: Number(parentObj.sortOrder ?? 1),
+              isActive: parentObj.isActive !== false,
+            },
+            false
+          );
         }
       }
 
@@ -938,8 +1132,67 @@ export const AdminCategoriesPanel: React.FC = () => {
         </form>
       )}
 
-      {/* Categories Table */}
-      <div className="bg-white border border-[#E5DEC9] rounded-xl overflow-x-auto">
+      {/* Categories List (Mobile Cards + Desktop Table) */}
+      <div className="md:hidden space-y-3">
+        {categories.map((cat) => {
+          const subs = subcategories.filter((s) => s.categoryId === cat.id);
+          return (
+            <div key={cat.id} className="bg-white border border-[#E5DEC9] rounded-xl p-4 space-y-2.5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-sm text-[#141414]">{cat.name}</p>
+                  <p className="text-[11px] text-[#6B665C]">
+                    #{cat.sortOrder} · {cat.parentGroup} · {subs.length} subcategories
+                  </p>
+                </div>
+                <span className="text-[11px] font-medium text-[#7A6332]">
+                  {cat.isActive ? 'Visible' : 'Hidden'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 pt-2 border-t border-[#F2EDE2]">
+                {confirmDeleteId === cat.id ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={deletingId === cat.id}
+                      onClick={() => handleDeleteCategory(cat)}
+                      className="flex-1 py-1.5 px-3 bg-red-700 text-white text-xs font-semibold rounded-lg disabled:opacity-50"
+                    >
+                      {deletingId === cat.id ? 'Removing...' : 'Confirm Remove'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="py-1.5 px-3 bg-[#F3EFE6] text-xs font-medium rounded-lg"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditingCat(cat)}
+                      className="flex-1 py-1.5 px-3 bg-[#FAF8F4] border border-[#E5DEC9] rounded-lg text-xs font-semibold"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(cat.id)}
+                      className="flex-1 py-1.5 px-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-semibold"
+                    >
+                      Remove
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="hidden md:block bg-white border border-[#E5DEC9] rounded-xl overflow-x-auto">
         <table className="w-full text-xs text-left border-collapse">
           <thead>
             <tr className="border-b border-[#E5DEC9] bg-[#FAF8F4] text-[#7A6332]">
@@ -962,20 +1215,43 @@ export const AdminCategoriesPanel: React.FC = () => {
                   <td className="py-3 px-4 text-[#6B665C]">{subs.length} items</td>
                   <td className="py-3 px-4">{cat.isActive ? 'Visible' : 'Hidden'}</td>
                   <td className="py-3 px-4 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setEditingCat(cat)}
-                      className="p-1.5 hover:bg-[#EFE9DC] rounded mr-1"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteCategory(cat)}
-                      className="p-1.5 hover:bg-red-50 text-red-700 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeleteId === cat.id ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={deletingId === cat.id}
+                          onClick={() => handleDeleteCategory(cat)}
+                          className="px-2.5 py-1 bg-red-700 text-white rounded font-semibold disabled:opacity-50"
+                        >
+                          {deletingId === cat.id ? 'Removing...' : 'Confirm Remove'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1 bg-[#F3EFE6] rounded"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCat(cat)}
+                          className="p-1.5 hover:bg-[#EFE9DC] rounded"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(cat.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 hover:bg-red-50 text-red-700 rounded font-medium"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               );
@@ -1023,8 +1299,10 @@ export const AdminCategoriesPanel: React.FC = () => {
 // 3. HERO SLIDER & BANNER MANAGER
 // ============================================================================
 export const AdminBannersPanel: React.FC = () => {
-  const { banners, user } = useStore();
+  const { banners, user, saveBannerToCatalog, removeBannerFromCatalog } = useStore();
   const [editing, setEditing] = useState<Partial<BannerSlide> | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [bannerErr, setBannerErr] = useState('');
   const [bannerNotice, setBannerNotice] = useState('');
 
@@ -1049,12 +1327,10 @@ export const AdminBannersPanel: React.FC = () => {
       isActive: editing.isActive !== false,
       ...(editing.startsAt ? { startsAt: editing.startsAt } : {}),
       ...(editing.endsAt ? { endsAt: editing.endsAt } : {}),
-      createdAt: editing.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      ...(editing.createdAt ? { createdAt: editing.createdAt } : {}),
     };
     try {
-      await setDoc(doc(db, 'banners', id), payload);
-      await logAdminAudit(user.uid, user.email || '', 'SAVE_BANNER', 'banners', id, `Saved hero slide "${payload.title}"`);
+      await saveBannerToCatalog(id, payload, !editing.id);
       setEditing(null);
       setBannerNotice(`Saved hero slide "${payload.title}".`);
     } catch (err) {
@@ -1068,12 +1344,9 @@ export const AdminBannersPanel: React.FC = () => {
     setBannerNotice('');
     const nextOrder = Math.max(1, slide.sortOrder + delta);
     try {
-      const refDoc = doc(db, 'banners', slide.id);
-      const snap = await getDoc(refDoc);
-      if (snap.exists()) {
-        await updateDoc(refDoc, { sortOrder: nextOrder, updatedAt: serverTimestamp() });
-      } else {
-        await setDoc(refDoc, {
+      await saveBannerToCatalog(
+        slide.id,
+        {
           title: slide.title,
           subtitle: slide.subtitle || '',
           tagline: slide.tagline || 'A Brand Made With Love',
@@ -1088,10 +1361,10 @@ export const AdminBannersPanel: React.FC = () => {
           isActive: slide.isActive !== false,
           ...(slide.startsAt ? { startsAt: slide.startsAt } : {}),
           ...(slide.endsAt ? { endsAt: slide.endsAt } : {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+          ...(slide.createdAt ? { createdAt: slide.createdAt } : {}),
+        },
+        false
+      );
       setBannerNotice(`Moved "${slide.title}" to position #${nextOrder}.`);
     } catch (err) {
       setBannerErr(getCatalogErr(err, 'Unable to reorder slide.'));
@@ -1099,15 +1372,18 @@ export const AdminBannersPanel: React.FC = () => {
   };
 
   const handleDeleteBanner = async (slide: BannerSlide) => {
-    if (!user) return;
+    if (!user || deletingId) return;
     setBannerErr('');
     setBannerNotice('');
+    setDeletingId(slide.id);
     try {
-      await deleteDoc(doc(db, 'banners', slide.id));
-      await logAdminAudit(user.uid, user.email || '', 'DELETE_BANNER', 'banners', slide.id, `Deleted hero slide "${slide.title}"`);
+      await removeBannerFromCatalog(slide);
+      setConfirmDeleteId(null);
       setBannerNotice(`Deleted slide "${slide.title}".`);
     } catch (err) {
       setBannerErr(getCatalogErr(err, 'Unable to delete hero slide.'));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -1328,22 +1604,44 @@ export const AdminBannersPanel: React.FC = () => {
                 <p className="text-xs text-[#6B665C] truncate">{slide.subtitle}</p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                <button type="button" onClick={() => reorderSlide(slide, -1)} className="p-1.5 hover:bg-[#FAF8F4] rounded">
-                  <ArrowUp className="w-3.5 h-3.5" />
-                </button>
-                <button type="button" onClick={() => reorderSlide(slide, 1)} className="p-1.5 hover:bg-[#FAF8F4] rounded">
-                  <ArrowDown className="w-3.5 h-3.5" />
-                </button>
-                <button type="button" onClick={() => setEditing(slide)} className="p-1.5 hover:bg-[#FAF8F4] rounded">
-                  <Edit3 className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteBanner(slide)}
-                  className="p-1.5 hover:bg-red-50 text-red-700 rounded"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {confirmDeleteId === slide.id ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={deletingId === slide.id}
+                      onClick={() => handleDeleteBanner(slide)}
+                      className="px-2.5 py-1 bg-red-700 text-white text-xs rounded font-semibold disabled:opacity-50"
+                    >
+                      {deletingId === slide.id ? 'Removing...' : 'Confirm'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="px-2 py-1 bg-[#F3EFE6] text-xs rounded"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => reorderSlide(slide, -1)} className="p-1.5 hover:bg-[#FAF8F4] rounded">
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button type="button" onClick={() => reorderSlide(slide, 1)} className="p-1.5 hover:bg-[#FAF8F4] rounded">
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button type="button" onClick={() => setEditing(slide)} className="p-1.5 hover:bg-[#FAF8F4] rounded">
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(slide.id)}
+                      className="p-1.5 hover:bg-red-50 text-red-700 rounded"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>

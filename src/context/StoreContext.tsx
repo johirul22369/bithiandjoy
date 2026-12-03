@@ -10,6 +10,7 @@ import {
   setDoc,
   where,
   writeBatch,
+  type FieldValue,
 } from 'firebase/firestore';
 import {
   getRedirectResult,
@@ -64,7 +65,7 @@ interface StoreContextValue {
   route: string;
   navigate: (to: string) => void;
 
-  // Storefront Data (real-time Firestore with seed fallback when DB is empty)
+  // Storefront Data (real-time Firestore with seed fallback when DB is uninitialized)
   categories: Category[];
   subcategories: Subcategory[];
   products: Product[];
@@ -75,6 +76,24 @@ interface StoreContextValue {
   firestoreSeeded: boolean;
   seedFirestoreCatalog: () => Promise<void>;
   syncStarterCatalog: () => Promise<number>;
+  saveProductToCatalog: (
+    productId: string,
+    payload: Omit<Product, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: unknown },
+    isNew: boolean
+  ) => Promise<void>;
+  removeProductFromCatalog: (product: Product) => Promise<void>;
+  saveCategoryToCatalog: (
+    categoryId: string,
+    payload: Omit<Category, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: unknown },
+    isNew: boolean
+  ) => Promise<void>;
+  removeCategoryFromCatalog: (category: Category) => Promise<void>;
+  saveBannerToCatalog: (
+    bannerId: string,
+    payload: Omit<BannerSlide, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: unknown },
+    isNew: boolean
+  ) => Promise<void>;
+  removeBannerFromCatalog: (banner: BannerSlide) => Promise<void>;
   isBannedUser: boolean;
   banReason: string;
 
@@ -233,7 +252,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let settledCount = 0;
     const markSettled = () => {
       settledCount += 1;
-      if (settledCount >= 4) setDataLoading(false);
+      if (settledCount >= 5) setDataLoading(false);
     };
 
     const unsubCats = onSnapshot(
@@ -300,8 +319,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         } else {
           setDbSettings(null);
         }
+        markSettled();
       },
-      (err) => handleFirestoreError(err, OperationType.GET, 'websiteSettings/main')
+      (err) => {
+        markSettled();
+        handleFirestoreError(err, OperationType.GET, 'websiteSettings/main');
+      }
     );
 
     return () => {
@@ -611,12 +634,77 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     await signOut(auth);
   }, []);
 
-  // One-click Admin Firestore Seeding so database becomes 100% live source of truth
-  const seedFirestoreCatalog = useCallback(async () => {
-    if (!user || !isAdmin) return;
-    const batch = writeBatch(db);
+  const productsInitialized = dbProducts.length > 0 || Boolean(dbSettings?.productsInitialized);
+  const categoriesInitialized = dbCategories.length > 0 || Boolean(dbSettings?.categoriesInitialized);
+  const bannersInitialized = dbBanners.length > 0 || Boolean(dbSettings?.bannersInitialized);
 
+  const settings = useMemo<WebsiteSettings>(() => {
+    if (!dbSettings) return SEED_SETTINGS;
+    const baseMethods = SEED_SETTINGS.paymentMethods!;
+    const dbMethods = dbSettings.paymentMethods;
+    const resolveMethod = (method: 'cod' | 'bkash' | 'nagad' | 'rocket') => {
+      const base = baseMethods[method];
+      const live = dbMethods?.[method];
+      const staleInstruction = Boolean(
+        live?.instructions?.includes('when merchant credentials are active') ||
+          live?.instructions?.includes('automatic AI confirmation')
+      );
+      if (!live) return base;
+      return {
+        ...base,
+        ...live,
+        accountNumber: live.accountNumber?.trim() || base.accountNumber || '',
+        accountType: live.accountType || base.accountType,
+        instructions: staleInstruction || !live.instructions ? base.instructions : live.instructions,
+        enabled:
+          method === 'rocket' && !live.accountNumber?.trim() && staleInstruction
+            ? false
+            : live.enabled ?? base.enabled,
+      };
+    };
+    return {
+      ...SEED_SETTINGS,
+      ...dbSettings,
+      paymentMethods: {
+        cod: resolveMethod('cod'),
+        bkash: resolveMethod('bkash'),
+        nagad: resolveMethod('nagad'),
+        rocket: resolveMethod('rocket'),
+      },
+    };
+  }, [dbSettings]);
+
+  const buildSettingsWritePayload = useCallback(
+    (overrides: {
+      productsInitialized?: boolean;
+      categoriesInitialized?: boolean;
+      bannersInitialized?: boolean;
+    }): Record<string, unknown> => ({
+      brandName: settings.brandName || SEED_SETTINGS.brandName,
+      tagline: settings.tagline || SEED_SETTINGS.tagline,
+      announcementText: settings.announcementText || '',
+      announcementActive: Boolean(settings.announcementActive),
+      logoLightUrl: settings.logoLightUrl || '',
+      logoDarkUrl: settings.logoDarkUrl || '',
+      whatsappNumber: settings.whatsappNumber || SEED_SETTINGS.whatsappNumber,
+      telegramUsername: settings.telegramUsername || SEED_SETTINGS.telegramUsername,
+      telegramUrl: settings.telegramUrl || SEED_SETTINGS.telegramUrl,
+      supportEmail: settings.supportEmail || SEED_SETTINGS.supportEmail,
+      paymentMethods: settings.paymentMethods || SEED_SETTINGS.paymentMethods,
+      flashSaleActive: Boolean(settings.flashSaleActive),
+      flashSaleTitle: settings.flashSaleTitle || '',
+      flashSaleEndsAt: settings.flashSaleEndsAt || '',
+      productsInitialized: overrides.productsInitialized ?? productsInitialized,
+      categoriesInitialized: overrides.categoriesInitialized ?? categoriesInitialized,
+      bannersInitialized: overrides.bannersInitialized ?? bannersInitialized,
+      updatedAt: serverTimestamp(),
+    }),
+    [settings, productsInitialized, categoriesInitialized, bannersInitialized]
+  );
+
+  const stageStarterCategories = (batch: ReturnType<typeof writeBatch>, excludeCatId?: string) => {
     for (const cat of SEED_CATEGORIES) {
+      if (excludeCatId && cat.id === excludeCatId) continue;
       batch.set(doc(db, 'categories', cat.id), {
         name: cat.name,
         slug: cat.slug,
@@ -630,8 +718,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: serverTimestamp(),
       });
     }
-
     for (const sub of SEED_SUBCATEGORIES) {
+      if (excludeCatId && sub.categoryId === excludeCatId) continue;
       batch.set(doc(db, 'subcategories', sub.id), {
         categoryId: sub.categoryId,
         name: sub.name,
@@ -642,37 +730,47 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: serverTimestamp(),
       });
     }
+  };
+
+  const toFirestoreProductDoc = (prod: Product) => ({
+    title: prod.title,
+    slug: prod.slug,
+    description: prod.description,
+    sku: prod.sku,
+    categoryId: prod.categoryId,
+    categoryName: prod.categoryName,
+    subcategoryId: prod.subcategoryId || '',
+    subcategoryName: prod.subcategoryName || '',
+    regularPrice: prod.regularPrice,
+    discountPrice: prod.discountPrice,
+    stock: prod.stock,
+    images: prod.images,
+    videoUrl: prod.videoUrl || '',
+    sizes: prod.sizes,
+    colors: prod.colors,
+    specifications: prod.specifications || [],
+    isAvailable: prod.isAvailable,
+    isFeatured: Boolean(prod.isFeatured),
+    isNewArrival: Boolean(prod.isNewArrival),
+    isBestSeller: Boolean(prod.isBestSeller),
+    isTrending: Boolean(prod.isTrending),
+    isFlashSale: Boolean(prod.isFlashSale),
+    ratingAvg: prod.ratingAvg || 4.8,
+    ratingCount: prod.ratingCount || 0,
+    soldCount: prod.soldCount || 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // One-click Admin Firestore Seeding so database becomes 100% live source of truth
+  const seedFirestoreCatalog = useCallback(async () => {
+    if (!user || !isAdmin) return;
+    const batch = writeBatch(db);
+
+    stageStarterCategories(batch);
 
     for (const prod of SEED_PRODUCTS) {
-      batch.set(doc(db, 'products', prod.id), {
-        title: prod.title,
-        slug: prod.slug,
-        description: prod.description,
-        sku: prod.sku,
-        categoryId: prod.categoryId,
-        categoryName: prod.categoryName,
-        subcategoryId: prod.subcategoryId || '',
-        subcategoryName: prod.subcategoryName || '',
-        regularPrice: prod.regularPrice,
-        discountPrice: prod.discountPrice,
-        stock: prod.stock,
-        images: prod.images,
-        videoUrl: prod.videoUrl || '',
-        sizes: prod.sizes,
-        colors: prod.colors,
-        specifications: prod.specifications || [],
-        isAvailable: prod.isAvailable,
-        isFeatured: Boolean(prod.isFeatured),
-        isNewArrival: Boolean(prod.isNewArrival),
-        isBestSeller: Boolean(prod.isBestSeller),
-        isTrending: Boolean(prod.isTrending),
-        isFlashSale: Boolean(prod.isFlashSale),
-        ratingAvg: prod.ratingAvg || 4.8,
-        ratingCount: prod.ratingCount || 0,
-        soldCount: prod.soldCount || 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      batch.set(doc(db, 'products', prod.id), toFirestoreProductDoc(prod));
     }
 
     for (const banner of SEED_BANNERS) {
@@ -721,30 +819,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
     }
 
-    batch.set(doc(db, 'websiteSettings', 'main'), {
-      brandName: SEED_SETTINGS.brandName,
-      tagline: SEED_SETTINGS.tagline,
-      announcementText: SEED_SETTINGS.announcementText || '',
-      announcementActive: Boolean(SEED_SETTINGS.announcementActive),
-      logoLightUrl: SEED_SETTINGS.logoLightUrl || '',
-      logoDarkUrl: SEED_SETTINGS.logoDarkUrl || '',
-      whatsappNumber: SEED_SETTINGS.whatsappNumber,
-      telegramUsername: SEED_SETTINGS.telegramUsername,
-      telegramUrl: SEED_SETTINGS.telegramUrl,
-      supportEmail: SEED_SETTINGS.supportEmail,
-      paymentMethods: SEED_SETTINGS.paymentMethods,
-      flashSaleActive: Boolean(SEED_SETTINGS.flashSaleActive),
-      flashSaleTitle: SEED_SETTINGS.flashSaleTitle || '',
-      flashSaleEndsAt: SEED_SETTINGS.flashSaleEndsAt || '',
-      updatedAt: serverTimestamp(),
-    });
+    batch.set(
+      doc(db, 'websiteSettings', 'main'),
+      buildSettingsWritePayload({
+        productsInitialized: true,
+        categoriesInitialized: true,
+        bannersInitialized: true,
+      })
+    );
 
     try {
       await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'seedCatalogBatch');
     }
-  }, [user, isAdmin]);
+  }, [user, isAdmin, buildSettingsWritePayload]);
 
   // Non-destructive sync: adds missing starter categories, subcategories & BD products without overwriting edits
   const syncStarterCatalog = useCallback(async () => {
@@ -790,35 +879,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     for (const prod of SEED_PRODUCTS) {
       const snap = await getDoc(doc(db, 'products', prod.id));
       if (!snap.exists()) {
-        batch.set(doc(db, 'products', prod.id), {
-          title: prod.title,
-          slug: prod.slug,
-          description: prod.description,
-          sku: prod.sku,
-          categoryId: prod.categoryId,
-          categoryName: prod.categoryName,
-          subcategoryId: prod.subcategoryId || '',
-          subcategoryName: prod.subcategoryName || '',
-          regularPrice: prod.regularPrice,
-          discountPrice: prod.discountPrice,
-          stock: prod.stock,
-          images: prod.images,
-          videoUrl: prod.videoUrl || '',
-          sizes: prod.sizes,
-          colors: prod.colors,
-          specifications: prod.specifications || [],
-          isAvailable: prod.isAvailable,
-          isFeatured: Boolean(prod.isFeatured),
-          isNewArrival: Boolean(prod.isNewArrival),
-          isBestSeller: Boolean(prod.isBestSeller),
-          isTrending: Boolean(prod.isTrending),
-          isFlashSale: Boolean(prod.isFlashSale),
-          ratingAvg: prod.ratingAvg || 4.8,
-          ratingCount: prod.ratingCount || 0,
-          soldCount: prod.soldCount || 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        batch.set(doc(db, 'products', prod.id), toFirestoreProductDoc(prod));
         added += 1;
       }
     }
@@ -856,22 +917,306 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    if (added > 0) {
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'syncStarterCatalog');
-      }
+    batch.set(
+      doc(db, 'websiteSettings', 'main'),
+      buildSettingsWritePayload({
+        productsInitialized: true,
+        categoriesInitialized: true,
+        bannersInitialized: true,
+      })
+    );
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'syncStarterCatalog');
     }
     return added;
-  }, [user, isAdmin]);
+  }, [user, isAdmin, buildSettingsWritePayload]);
 
-  const firestoreSeeded = dbCategories.length > 0 && dbProducts.length > 0;
-  const categories = dbCategories.length > 0 ? dbCategories : SEED_CATEGORIES;
-  const subcategories = dbSubcategories.length > 0 ? dbSubcategories : SEED_SUBCATEGORIES;
-  const products = dbProducts.length > 0 ? dbProducts : SEED_PRODUCTS;
+  const saveProductToCatalog = useCallback(
+    async (
+      productId: string,
+      payload: Omit<Product, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: unknown },
+      isNew: boolean
+    ) => {
+      if (!user || !isAdmin) throw new Error('Verified owner sign-in required.');
+      const batch = writeBatch(db);
+      let nextCategoriesInit = categoriesInitialized;
+
+      if (!productsInitialized) {
+        if (!categoriesInitialized) {
+          stageStarterCategories(batch);
+          nextCategoriesInit = true;
+        }
+        for (const seedProd of SEED_PRODUCTS) {
+          if (seedProd.id !== productId) {
+            batch.set(doc(db, 'products', seedProd.id), toFirestoreProductDoc(seedProd));
+          }
+        }
+      }
+
+      const cleanPayload: Record<string, unknown> & { updatedAt: FieldValue } = {
+        ...payload,
+        createdAt: payload.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      batch.set(doc(db, 'products', productId), cleanPayload);
+
+      batch.set(
+        doc(db, 'websiteSettings', 'main'),
+        buildSettingsWritePayload({
+          productsInitialized: true,
+          categoriesInitialized: nextCategoriesInit,
+        })
+      );
+
+      batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        action: isNew ? 'CREATE_PRODUCT' : 'UPDATE_PRODUCT',
+        targetCollection: 'products',
+        targetId: productId,
+        summary: `${isNew ? 'Created' : 'Updated'} product "${payload.title}" (${payload.sku})`.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    },
+    [user, isAdmin, productsInitialized, categoriesInitialized, buildSettingsWritePayload]
+  );
+
+  const removeProductFromCatalog = useCallback(
+    async (product: Product) => {
+      if (!user || !isAdmin) throw new Error('Verified owner sign-in required.');
+      const batch = writeBatch(db);
+      let nextCategoriesInit = categoriesInitialized;
+
+      if (!productsInitialized) {
+        if (!categoriesInitialized) {
+          stageStarterCategories(batch);
+          nextCategoriesInit = true;
+        }
+        for (const seedProd of SEED_PRODUCTS) {
+          if (seedProd.id !== product.id) {
+            batch.set(doc(db, 'products', seedProd.id), toFirestoreProductDoc(seedProd));
+          }
+        }
+      }
+
+      batch.delete(doc(db, 'products', product.id));
+
+      batch.set(
+        doc(db, 'websiteSettings', 'main'),
+        buildSettingsWritePayload({
+          productsInitialized: true,
+          categoriesInitialized: nextCategoriesInit,
+        })
+      );
+
+      batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        action: 'DELETE_PRODUCT',
+        targetCollection: 'products',
+        targetId: product.id,
+        summary: `Deleted "${product.title}"`.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    },
+    [user, isAdmin, productsInitialized, categoriesInitialized, buildSettingsWritePayload]
+  );
+
+  const saveCategoryToCatalog = useCallback(
+    async (
+      categoryId: string,
+      payload: Omit<Category, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: unknown },
+      isNew: boolean
+    ) => {
+      if (!user || !isAdmin) throw new Error('Verified owner sign-in required.');
+      const batch = writeBatch(db);
+
+      if (!categoriesInitialized) {
+        stageStarterCategories(batch, categoryId);
+      }
+
+      batch.set(doc(db, 'categories', categoryId), {
+        ...payload,
+        createdAt: payload.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(
+        doc(db, 'websiteSettings', 'main'),
+        buildSettingsWritePayload({ categoriesInitialized: true })
+      );
+
+      batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        action: isNew ? 'CREATE_CATEGORY' : 'SAVE_CATEGORY',
+        targetCollection: 'categories',
+        targetId: categoryId,
+        summary: `Saved category "${payload.name}"`.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    },
+    [user, isAdmin, categoriesInitialized, buildSettingsWritePayload]
+  );
+
+  const removeCategoryFromCatalog = useCallback(
+    async (cat: Category) => {
+      if (!user || !isAdmin) throw new Error('Verified owner sign-in required.');
+      const batch = writeBatch(db);
+
+      if (!categoriesInitialized) {
+        stageStarterCategories(batch, cat.id);
+      } else {
+        for (const sub of dbSubcategories) {
+          if (sub.categoryId === cat.id) {
+            batch.delete(doc(db, 'subcategories', sub.id));
+          }
+        }
+      }
+
+      batch.delete(doc(db, 'categories', cat.id));
+
+      batch.set(
+        doc(db, 'websiteSettings', 'main'),
+        buildSettingsWritePayload({ categoriesInitialized: true })
+      );
+
+      batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        action: 'DELETE_CATEGORY',
+        targetCollection: 'categories',
+        targetId: cat.id,
+        summary: `Deleted category "${cat.name}"`.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    },
+    [user, isAdmin, categoriesInitialized, dbSubcategories, buildSettingsWritePayload]
+  );
+
+  const saveBannerToCatalog = useCallback(
+    async (
+      bannerId: string,
+      payload: Omit<BannerSlide, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: unknown },
+      isNew: boolean
+    ) => {
+      if (!user || !isAdmin) throw new Error('Verified owner sign-in required.');
+      const batch = writeBatch(db);
+
+      if (!bannersInitialized) {
+        for (const slide of SEED_BANNERS) {
+          if (slide.id === bannerId) continue;
+          batch.set(doc(db, 'banners', slide.id), {
+            title: slide.title,
+            subtitle: slide.subtitle || '',
+            tagline: slide.tagline || '',
+            ctaPrimaryText: slide.ctaPrimaryText || 'SHOP NOW',
+            ctaPrimaryLink: slide.ctaPrimaryLink || 'shop',
+            ctaSecondaryText: slide.ctaSecondaryText || '',
+            ctaSecondaryLink: slide.ctaSecondaryLink || '',
+            desktopImageUrl: slide.desktopImageUrl,
+            mobileImageUrl: slide.mobileImageUrl || slide.desktopImageUrl,
+            placement: slide.placement,
+            sortOrder: slide.sortOrder,
+            isActive: slide.isActive,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      batch.set(doc(db, 'banners', bannerId), {
+        ...payload,
+        createdAt: payload.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(
+        doc(db, 'websiteSettings', 'main'),
+        buildSettingsWritePayload({ bannersInitialized: true })
+      );
+
+      batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        action: isNew ? 'CREATE_BANNER' : 'SAVE_BANNER',
+        targetCollection: 'banners',
+        targetId: bannerId,
+        summary: `Saved hero slide "${payload.title}"`.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    },
+    [user, isAdmin, bannersInitialized, buildSettingsWritePayload]
+  );
+
+  const removeBannerFromCatalog = useCallback(
+    async (slide: BannerSlide) => {
+      if (!user || !isAdmin) throw new Error('Verified owner sign-in required.');
+      const batch = writeBatch(db);
+
+      if (!bannersInitialized) {
+        for (const seedSlide of SEED_BANNERS) {
+          if (seedSlide.id === slide.id) continue;
+          batch.set(doc(db, 'banners', seedSlide.id), {
+            title: seedSlide.title,
+            subtitle: seedSlide.subtitle || '',
+            tagline: seedSlide.tagline || '',
+            ctaPrimaryText: seedSlide.ctaPrimaryText || 'SHOP NOW',
+            ctaPrimaryLink: seedSlide.ctaPrimaryLink || 'shop',
+            ctaSecondaryText: seedSlide.ctaSecondaryText || '',
+            ctaSecondaryLink: seedSlide.ctaSecondaryLink || '',
+            desktopImageUrl: seedSlide.desktopImageUrl,
+            mobileImageUrl: seedSlide.mobileImageUrl || seedSlide.desktopImageUrl,
+            placement: seedSlide.placement,
+            sortOrder: seedSlide.sortOrder,
+            isActive: seedSlide.isActive,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      batch.delete(doc(db, 'banners', slide.id));
+
+      batch.set(
+        doc(db, 'websiteSettings', 'main'),
+        buildSettingsWritePayload({ bannersInitialized: true })
+      );
+
+      batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        action: 'DELETE_BANNER',
+        targetCollection: 'banners',
+        targetId: slide.id,
+        summary: `Deleted hero slide "${slide.title}"`.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    },
+    [user, isAdmin, bannersInitialized, buildSettingsWritePayload]
+  );
+
+  const firestoreSeeded = productsInitialized && categoriesInitialized;
+  const categories = categoriesInitialized ? dbCategories : SEED_CATEGORIES;
+  const subcategories = categoriesInitialized ? dbSubcategories : SEED_SUBCATEGORIES;
+  const products = productsInitialized ? dbProducts : SEED_PRODUCTS;
   const banners = useMemo(() => {
-    if (dbBanners.length === 0) return SEED_BANNERS;
+    if (!bannersInitialized) return SEED_BANNERS;
     return dbBanners.map((b) =>
       b.id === 'hero-slide-1' && b.desktopImageUrl === BRAND_IMAGES.heroCouple
         ? {
@@ -881,43 +1226,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         : b
     );
-  }, [dbBanners]);
+  }, [bannersInitialized, dbBanners]);
   const deliveryZones = dbZones.length > 0 ? dbZones : SEED_DELIVERY_ZONES;
-  const settings = useMemo<WebsiteSettings>(() => {
-    if (!dbSettings) return SEED_SETTINGS;
-    const baseMethods = SEED_SETTINGS.paymentMethods!;
-    const dbMethods = dbSettings.paymentMethods;
-    const resolveMethod = (method: 'cod' | 'bkash' | 'nagad' | 'rocket') => {
-      const base = baseMethods[method];
-      const live = dbMethods?.[method];
-      const staleInstruction = Boolean(
-        live?.instructions?.includes('when merchant credentials are active') ||
-          live?.instructions?.includes('automatic AI confirmation')
-      );
-      if (!live) return base;
-      return {
-        ...base,
-        ...live,
-        accountNumber: live.accountNumber?.trim() || base.accountNumber || '',
-        accountType: live.accountType || base.accountType,
-        instructions: staleInstruction || !live.instructions ? base.instructions : live.instructions,
-        enabled:
-          method === 'rocket' && !live.accountNumber?.trim() && staleInstruction
-            ? false
-            : live.enabled ?? base.enabled,
-      };
-    };
-    return {
-      ...SEED_SETTINGS,
-      ...dbSettings,
-      paymentMethods: {
-        cod: resolveMethod('cod'),
-        bkash: resolveMethod('bkash'),
-        nagad: resolveMethod('nagad'),
-        rocket: resolveMethod('rocket'),
-      },
-    };
-  }, [dbSettings]);
 
   const cartSubtotal = useMemo(
     () => cart.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0),
@@ -945,6 +1255,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     firestoreSeeded,
     seedFirestoreCatalog,
     syncStarterCatalog,
+    saveProductToCatalog,
+    removeProductFromCatalog,
+    saveCategoryToCatalog,
+    removeCategoryFromCatalog,
+    saveBannerToCatalog,
+    removeBannerFromCatalog,
     isBannedUser,
     banReason,
     cart,

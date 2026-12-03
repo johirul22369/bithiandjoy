@@ -342,7 +342,9 @@ service cloud.firestore {
           'brandName', 'tagline', 'announcementText', 'announcementActive',
           'logoLightUrl', 'logoDarkUrl', 'whatsappNumber', 'telegramUsername',
           'telegramUrl', 'supportEmail', 'paymentMethods', 'flashSaleActive',
-          'flashSaleTitle', 'flashSaleEndsAt', 'updatedAt'
+          'flashSaleTitle', 'flashSaleEndsAt',
+          'productsInitialized', 'categoriesInitialized', 'bannersInitialized',
+          'updatedAt'
         ]) &&
         data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 80 &&
         data.tagline is string && data.tagline.size() <= 120 &&
@@ -358,6 +360,9 @@ service cloud.firestore {
         (!('flashSaleActive' in data) || data.flashSaleActive is bool) &&
         (!('flashSaleTitle' in data) || (data.flashSaleTitle is string && data.flashSaleTitle.size() <= 120)) &&
         (!('flashSaleEndsAt' in data) || (data.flashSaleEndsAt is string && data.flashSaleEndsAt.size() <= 64)) &&
+        (!('productsInitialized' in data) || data.productsInitialized is bool) &&
+        (!('categoriesInitialized' in data) || data.categoriesInitialized is bool) &&
+        (!('bannersInitialized' in data) || data.bannersInitialized is bool) &&
         data.updatedAt is timestamp;
     }
 
