@@ -114,7 +114,7 @@ export const HomePage: React.FC = () => {
               src={currentSlide.desktopImageUrl}
               alt={currentSlide.title}
               referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-500"
+              className="absolute inset-0 w-full h-full object-cover object-top md:object-[center_22%] transition-opacity duration-500"
             />
           </picture>
 

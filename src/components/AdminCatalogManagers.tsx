@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Edit3, Film, Images, Plus, Star, Trash2, Upload, X } from 'lucide-react';
-import { deleteDoc, doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { uploadBrandAsset, uploadMultipleProductImages } from '../lib/storageUpload';
 import { isSafeHttpUrl, parseVideoUrl } from '../lib/videoEmbed';
 import { formatBDT, slugify } from '../lib/formatters';
@@ -21,6 +21,11 @@ async function logAdminAudit(actorUid: string, actorEmail: string, action: strin
   });
 }
 
+function getCatalogErr(err: unknown, fallback: string): string {
+  console.error('Catalog admin error:', err);
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 // ============================================================================
 // 1. PRODUCT MANAGER
 // ============================================================================
@@ -35,6 +40,7 @@ export const AdminProductsPanel: React.FC = () => {
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [listNotice, setListNotice] = useState('');
 
   const openNew = () => {
     const defaultCat = categories[0];
@@ -152,9 +158,23 @@ export const AdminProductsPanel: React.FC = () => {
 
     const catObj = categories.find((c) => c.id === editing.categoryId);
     const subObj = subcategories.find((s) => s.id === editing.subcategoryId);
-    const titleSlug = slugify(editing.title || '');
+    const cleanTitle = (editing.title || '').trim();
+    const cleanSku = (editing.sku || 'JB-001').trim().toUpperCase();
+    if (cleanTitle.length < 2) {
+      setErrorMsg('Product title must be at least 2 characters.');
+      setSaving(false);
+      return;
+    }
+    if (cleanSku.length < 2) {
+      setErrorMsg('Product SKU must be at least 2 characters.');
+      setSaving(false);
+      return;
+    }
+
+    const titleSlug = slugify(cleanTitle);
     const id = editing.id || `prod_${titleSlug || 'item'}_${Date.now().toString(36)}`;
-    const slug = titleSlug || id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const fallbackSlug = id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const slug = titleSlug.length >= 2 ? titleSlug : fallbackSlug;
     const images = galleryImages.filter((url) => isSafeHttpUrl(url)).slice(0, 10);
     const sizes = sizesInput
       .split(',')
@@ -168,10 +188,10 @@ export const AdminProductsPanel: React.FC = () => {
       .slice(0, 12);
 
     const payload = {
-      title: (editing.title || '').trim(),
+      title: cleanTitle,
       slug,
       description: (editing.description || 'Crafted by JOY & BITHI.').trim(),
-      sku: (editing.sku || 'JB-001').trim().toUpperCase(),
+      sku: cleanSku,
       categoryId: editing.categoryId || catObj?.id || 'cat-winter-collection',
       categoryName: catObj?.name || editing.categoryName || 'Winter Collection',
       subcategoryId: subObj?.id || '',
@@ -208,8 +228,9 @@ export const AdminProductsPanel: React.FC = () => {
         `${editing.id ? 'Updated' : 'Created'} product "${payload.title}" (${payload.sku})`
       );
       setEditing(null);
+      setListNotice(`Saved product "${payload.title}".`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `products/${id}`);
+      setErrorMsg(getCatalogErr(err, 'Unable to save product. Check required fields and permissions.'));
     } finally {
       setSaving(false);
     }
@@ -217,11 +238,14 @@ export const AdminProductsPanel: React.FC = () => {
 
   const handleDelete = async (p: Product) => {
     if (!user) return;
+    setListNotice('');
+    setErrorMsg('');
     try {
       await deleteDoc(doc(db, 'products', p.id));
       await logAdminAudit(user.uid, user.email || '', 'DELETE_PRODUCT', 'products', p.id, `Deleted "${p.title}"`);
+      setListNotice(`Deleted "${p.title}".`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `products/${p.id}`);
+      setErrorMsg(getCatalogErr(err, 'Unable to delete product.'));
     }
   };
 
@@ -244,6 +268,17 @@ export const AdminProductsPanel: React.FC = () => {
         </button>
       </div>
 
+      {listNotice && (
+        <div className="px-4 py-2.5 rounded-lg bg-[#F3EFE6] border border-[#E5DEC9] text-xs text-[#166534] font-medium">
+          {listNotice}
+        </div>
+      )}
+      {!editing && errorMsg && (
+        <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+          {errorMsg}
+        </div>
+      )}
+
       {editing && (
         <form onSubmit={handleSave} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-5">
           <h3 className="font-display text-xl font-semibold">
@@ -256,6 +291,7 @@ export const AdminProductsPanel: React.FC = () => {
               <input
                 type="text"
                 required
+                minLength={2}
                 value={editing.title || ''}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg"
@@ -266,6 +302,7 @@ export const AdminProductsPanel: React.FC = () => {
               <input
                 type="text"
                 required
+                minLength={2}
                 value={editing.sku || ''}
                 onChange={(e) => setEditing({ ...editing, sku: e.target.value })}
                 className="w-full px-3 py-2 text-sm font-mono border border-[#E5DEC9] rounded-lg"
@@ -621,11 +658,21 @@ export const AdminCategoriesPanel: React.FC = () => {
   const [subName, setSubName] = useState('');
   const [subCatId, setSubCatId] = useState(categories[0]?.id || '');
   const [catError, setCatError] = useState('');
+  const [catNotice, setCatNotice] = useState('');
+
+  useEffect(() => {
+    if (!subCatId && categories[0]?.id) {
+      setSubCatId(categories[0].id);
+    } else if (subCatId && categories.length > 0 && !categories.some((c) => c.id === subCatId)) {
+      setSubCatId(categories[0].id);
+    }
+  }, [categories, subCatId]);
 
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCat || !user) return;
     setCatError('');
+    setCatNotice('');
     const nameSlug = slugify(editingCat.name || '');
     const id = editingCat.id || `cat_${nameSlug || 'custom'}_${Date.now().toString(36)}`;
     const safeSlug = nameSlug || id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
@@ -645,18 +692,55 @@ export const AdminCategoriesPanel: React.FC = () => {
       await setDoc(doc(db, 'categories', id), payload);
       await logAdminAudit(user.uid, user.email || '', 'SAVE_CATEGORY', 'categories', id, `Saved category "${payload.name}"`);
       setEditingCat(null);
+      setCatNotice(`Saved category "${payload.name}".`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `categories/${id}`);
+      setCatError(getCatalogErr(err, 'Unable to save category.'));
+    }
+  };
+
+  const handleDeleteCategory = async (cat: Category) => {
+    if (!user) return;
+    setCatError('');
+    setCatNotice('');
+    try {
+      await deleteDoc(doc(db, 'categories', cat.id));
+      await logAdminAudit(user.uid, user.email || '', 'DELETE_CATEGORY', 'categories', cat.id, `Deleted category "${cat.name}"`);
+      setCatNotice(`Deleted category "${cat.name}".`);
+    } catch (err) {
+      setCatError(getCatalogErr(err, 'Unable to delete category.'));
     }
   };
 
   const handleAddSubcategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !subName.trim() || !subCatId) return;
+    setCatError('');
+    setCatNotice('');
     const subSlug = slugify(subName);
     const id = `sub_${subSlug || 'item'}_${Date.now().toString(36)}`;
     const safeSlug = subSlug || id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
     try {
+      // Ensure parent category doc exists in Firestore before subcategory creation (required by firestore.rules)
+      const parentRef = doc(db, 'categories', subCatId);
+      const parentSnap = await getDoc(parentRef);
+      if (!parentSnap.exists()) {
+        const parentObj = categories.find((c) => c.id === subCatId);
+        if (parentObj) {
+          await setDoc(parentRef, {
+            name: parentObj.name,
+            slug: parentObj.slug,
+            parentGroup: parentObj.parentGroup,
+            description: parentObj.description || '',
+            imageUrl: parentObj.imageUrl || '',
+            bannerUrl: parentObj.bannerUrl || '',
+            sortOrder: Number(parentObj.sortOrder ?? 1),
+            isActive: parentObj.isActive !== false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
       await setDoc(doc(db, 'subcategories', id), {
         categoryId: subCatId,
         name: subName.trim(),
@@ -667,9 +751,10 @@ export const AdminCategoriesPanel: React.FC = () => {
         updatedAt: serverTimestamp(),
       });
       await logAdminAudit(user.uid, user.email || '', 'CREATE_SUBCATEGORY', 'subcategories', id, `Added subcategory "${subName.trim()}"`);
+      setCatNotice(`Added subcategory "${subName.trim()}".`);
       setSubName('');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `subcategories/${id}`);
+      setCatError(getCatalogErr(err, 'Unable to add subcategory.'));
     }
   };
 
@@ -723,6 +808,17 @@ export const AdminCategoriesPanel: React.FC = () => {
           <span>New Category</span>
         </button>
       </div>
+
+      {catNotice && (
+        <div className="px-4 py-2.5 rounded-lg bg-[#F3EFE6] border border-[#E5DEC9] text-xs text-[#166534] font-medium">
+          {catNotice}
+        </div>
+      )}
+      {!editingCat && catError && (
+        <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+          {catError}
+        </div>
+      )}
 
       {editingCat && (
         <form onSubmit={handleSaveCategory} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-4">
@@ -875,7 +971,7 @@ export const AdminCategoriesPanel: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => user && deleteDoc(doc(db, 'categories', cat.id))}
+                      onClick={() => handleDeleteCategory(cat)}
                       className="p-1.5 hover:bg-red-50 text-red-700 rounded"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -930,10 +1026,13 @@ export const AdminBannersPanel: React.FC = () => {
   const { banners, user } = useStore();
   const [editing, setEditing] = useState<Partial<BannerSlide> | null>(null);
   const [bannerErr, setBannerErr] = useState('');
+  const [bannerNotice, setBannerNotice] = useState('');
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing || !user) return;
+    setBannerErr('');
+    setBannerNotice('');
     const id = editing.id || `hero_slide_${Date.now().toString(36)}`;
     const payload = {
       title: (editing.title || '').trim(),
@@ -957,18 +1056,59 @@ export const AdminBannersPanel: React.FC = () => {
       await setDoc(doc(db, 'banners', id), payload);
       await logAdminAudit(user.uid, user.email || '', 'SAVE_BANNER', 'banners', id, `Saved hero slide "${payload.title}"`);
       setEditing(null);
+      setBannerNotice(`Saved hero slide "${payload.title}".`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `banners/${id}`);
+      setBannerErr(getCatalogErr(err, 'Unable to save hero slide.'));
     }
   };
 
   const reorderSlide = async (slide: BannerSlide, delta: number) => {
     if (!user) return;
-    await setDoc(
-      doc(db, 'banners', slide.id),
-      { ...slide, sortOrder: Math.max(1, slide.sortOrder + delta), updatedAt: serverTimestamp() },
-      { merge: true }
-    );
+    setBannerErr('');
+    setBannerNotice('');
+    const nextOrder = Math.max(1, slide.sortOrder + delta);
+    try {
+      const refDoc = doc(db, 'banners', slide.id);
+      const snap = await getDoc(refDoc);
+      if (snap.exists()) {
+        await updateDoc(refDoc, { sortOrder: nextOrder, updatedAt: serverTimestamp() });
+      } else {
+        await setDoc(refDoc, {
+          title: slide.title,
+          subtitle: slide.subtitle || '',
+          tagline: slide.tagline || 'A Brand Made With Love',
+          ctaPrimaryText: slide.ctaPrimaryText || 'SHOP NOW',
+          ctaPrimaryLink: slide.ctaPrimaryLink || 'shop',
+          ctaSecondaryText: slide.ctaSecondaryText || 'EXPLORE COLLECTION',
+          ctaSecondaryLink: slide.ctaSecondaryLink || 'winter',
+          desktopImageUrl: slide.desktopImageUrl,
+          mobileImageUrl: slide.mobileImageUrl || slide.desktopImageUrl,
+          placement: slide.placement || 'hero',
+          sortOrder: nextOrder,
+          isActive: slide.isActive !== false,
+          ...(slide.startsAt ? { startsAt: slide.startsAt } : {}),
+          ...(slide.endsAt ? { endsAt: slide.endsAt } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setBannerNotice(`Moved "${slide.title}" to position #${nextOrder}.`);
+    } catch (err) {
+      setBannerErr(getCatalogErr(err, 'Unable to reorder slide.'));
+    }
+  };
+
+  const handleDeleteBanner = async (slide: BannerSlide) => {
+    if (!user) return;
+    setBannerErr('');
+    setBannerNotice('');
+    try {
+      await deleteDoc(doc(db, 'banners', slide.id));
+      await logAdminAudit(user.uid, user.email || '', 'DELETE_BANNER', 'banners', slide.id, `Deleted hero slide "${slide.title}"`);
+      setBannerNotice(`Deleted slide "${slide.title}".`);
+    } catch (err) {
+      setBannerErr(getCatalogErr(err, 'Unable to delete hero slide.'));
+    }
   };
 
   const uploadBannerImg = async (file: File, field: 'desktopImageUrl' | 'mobileImageUrl') => {
@@ -983,6 +1123,7 @@ export const AdminBannersPanel: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {bannerNotice && <p className="text-xs text-[#166534] bg-[#F3EFE6] border border-[#E5DEC9] px-3 py-2 rounded-lg">{bannerNotice}</p>}
       {bannerErr && <p className="text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">{bannerErr}</p>}
       <div className="flex items-center justify-between">
         <div>
@@ -1198,7 +1339,7 @@ export const AdminBannersPanel: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => user && deleteDoc(doc(db, 'banners', slide.id))}
+                  onClick={() => handleDeleteBanner(slide)}
                   className="p-1.5 hover:bg-red-50 text-red-700 rounded"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

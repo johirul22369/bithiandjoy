@@ -29,7 +29,7 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import { useStore } from '../context/StoreContext';
 import { BrandLogo } from '../components/BrandLogo';
 import { AdminAuthGate } from '../components/AdminAuthGate';
@@ -96,6 +96,8 @@ export const AdminDashboard: React.FC = () => {
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [seeding, setSeeding] = useState(false);
   const [syncMsg, setSyncMsg] = useState('');
+  const [syncErr, setSyncErr] = useState('');
+  const [dashboardErr, setDashboardErr] = useState('');
   const [quickBanInput, setQuickBanInput] = useState('');
   const [quickBanReason, setQuickBanReason] = useState('');
   const [quickBanMsg, setQuickBanMsg] = useState('');
@@ -106,40 +108,45 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     if (!user || !isAdmin || !adminSessionToken) return;
 
+    const handleSnapshotErr = (path: string) => (err: unknown) => {
+      console.error(`Admin listener error (${path}):`, err);
+      setDashboardErr(`Unable to sync ${path} from Firestore.`);
+    };
+
     const unsubOrders = onSnapshot(
       query(collection(db, 'orders'), orderBy('createdAt', 'desc')),
       (snap) => setOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      handleSnapshotErr('orders')
     );
 
     const unsubUsers = onSnapshot(
       collection(db, 'users'),
       (snap) => setCustomers(snap.docs.map((d) => ({ uid: d.id, ...(d.data() as Omit<CustomerRecord, 'uid'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+      handleSnapshotErr('users')
     );
 
     const unsubCoupons = onSnapshot(
       collection(db, 'coupons'),
       (snap) => setCoupons(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Coupon, 'id'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'coupons')
+      handleSnapshotErr('coupons')
     );
 
     const unsubAudit = onSnapshot(
       query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(50)),
       (snap) => setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
+      handleSnapshotErr('auditLogs')
     );
 
     const unsubBanned = onSnapshot(
       collection(db, 'bannedUsers'),
       (snap) => setBannedUsers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BannedUserRecord, 'id'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'bannedUsers')
+      handleSnapshotErr('bannedUsers')
     );
 
     const unsubReviews = onSnapshot(
       query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(6)),
       (snap) => setReviews(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductReview, 'id'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'reviews')
+      handleSnapshotErr('reviews')
     );
 
     return () => {
@@ -332,7 +339,8 @@ export const AdminDashboard: React.FC = () => {
       setQuickBanReason('');
       setQuickBanMsg(`User blocked directly (${targetType}: ${targetValue}).`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `bannedUsers/${banId}`);
+      console.error('Quick ban failed:', err);
+      setQuickBanErr(err instanceof Error ? err.message : 'Unable to block user.');
     } finally {
       setBanSaving(false);
     }
@@ -386,7 +394,8 @@ export const AdminDashboard: React.FC = () => {
       });
       setQuickBanMsg(`${isAlreadyBanned ? 'Unbanned' : 'Banned'} ${review.authorName}.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `bannedUsers/${review.userId}`);
+      console.error('Review author ban toggle failed:', err);
+      setQuickBanErr(err instanceof Error ? err.message : 'Unable to update reviewer ban status.');
     }
   };
 
@@ -401,6 +410,7 @@ export const AdminDashboard: React.FC = () => {
   const handleSeed = async () => {
     setSeeding(true);
     setSyncMsg('');
+    setSyncErr('');
     try {
       if (!firestoreSeeded) {
         await seedFirestoreCatalog();
@@ -409,6 +419,9 @@ export const AdminDashboard: React.FC = () => {
         const added = await syncStarterCatalog();
         setSyncMsg(added > 0 ? `Synced ${added} new Bangladeshi items.` : 'All starter items are already live.');
       }
+    } catch (err) {
+      console.error('Catalog sync failed:', err);
+      setSyncErr(err instanceof Error ? err.message : 'Catalog sync failed.');
     } finally {
       setSeeding(false);
     }
@@ -492,6 +505,7 @@ export const AdminDashboard: React.FC = () => {
 
             <div className="flex flex-wrap items-center gap-3">
               {syncMsg && <span className="text-xs text-[#166534] font-medium">{syncMsg}</span>}
+              {syncErr && <span className="text-xs text-red-700 font-medium">{syncErr}</span>}
               <button
                 type="button"
                 disabled={seeding}
@@ -510,7 +524,12 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </header>
 
-          <main className="flex-1 p-6 sm:p-8 max-w-6xl w-full">
+          <main className="flex-1 p-6 sm:p-8 max-w-7xl mx-auto w-full">
+            {dashboardErr && (
+              <div className="mb-6 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                {dashboardErr}
+              </div>
+            )}
             {tab === 'overview' && (
               <div className="space-y-8">
                 {/* KPI Grid */}

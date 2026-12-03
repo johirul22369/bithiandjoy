@@ -22,6 +22,7 @@ import {
 } from '../lib/firebase';
 import { toEmailBanDocId } from '../lib/formatters';
 import {
+  BRAND_IMAGES,
   SEED_BANNERS,
   SEED_CATEGORIES,
   SEED_COUPONS,
@@ -96,12 +97,32 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 const LS_CART_KEY = 'jb_cart_v1';
 const LS_WISHLIST_KEY = 'jb_wishlist_v1';
 const LS_RECENT_KEY = 'jb_recent_v1';
+const SS_ADMIN_SESSION_KEY = 'jb_admin_session_v1';
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [adminSessionToken, setAdminSessionToken] = useState<string | null>(null);
+  const [adminSessionToken, setAdminSessionTokenState] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(SS_ADMIN_SESSION_KEY);
+    } catch {
+      return null;
+    }
+  });
+
+  const setAdminSessionToken = useCallback((token: string | null) => {
+    setAdminSessionTokenState(token);
+    try {
+      if (token) {
+        sessionStorage.setItem(SS_ADMIN_SESSION_KEY, token);
+      } else {
+        sessionStorage.removeItem(SS_ADMIN_SESSION_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
 
@@ -756,6 +777,39 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    for (const banner of SEED_BANNERS) {
+      const snap = await getDoc(doc(db, 'banners', banner.id));
+      if (!snap.exists()) {
+        batch.set(doc(db, 'banners', banner.id), {
+          title: banner.title,
+          subtitle: banner.subtitle || '',
+          tagline: banner.tagline || '',
+          ctaPrimaryText: banner.ctaPrimaryText || 'SHOP NOW',
+          ctaPrimaryLink: banner.ctaPrimaryLink || 'shop',
+          ctaSecondaryText: banner.ctaSecondaryText || '',
+          ctaSecondaryLink: banner.ctaSecondaryLink || '',
+          desktopImageUrl: banner.desktopImageUrl,
+          mobileImageUrl: banner.mobileImageUrl || banner.desktopImageUrl,
+          placement: banner.placement,
+          sortOrder: banner.sortOrder,
+          isActive: banner.isActive,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        added += 1;
+      } else if (
+        banner.id === 'hero-slide-1' &&
+        (snap.data() as { desktopImageUrl?: string }).desktopImageUrl === BRAND_IMAGES.heroCouple
+      ) {
+        batch.update(doc(db, 'banners', banner.id), {
+          desktopImageUrl: banner.desktopImageUrl,
+          mobileImageUrl: banner.mobileImageUrl || banner.desktopImageUrl,
+          updatedAt: serverTimestamp(),
+        });
+        added += 1;
+      }
+    }
+
     if (added > 0) {
       try {
         await batch.commit();
@@ -770,7 +824,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const categories = dbCategories.length > 0 ? dbCategories : SEED_CATEGORIES;
   const subcategories = dbSubcategories.length > 0 ? dbSubcategories : SEED_SUBCATEGORIES;
   const products = dbProducts.length > 0 ? dbProducts : SEED_PRODUCTS;
-  const banners = dbBanners.length > 0 ? dbBanners : SEED_BANNERS;
+  const banners = useMemo(() => {
+    if (dbBanners.length === 0) return SEED_BANNERS;
+    return dbBanners.map((b) =>
+      b.id === 'hero-slide-1' && b.desktopImageUrl === BRAND_IMAGES.heroCouple
+        ? {
+            ...b,
+            desktopImageUrl: BRAND_IMAGES.heroEditorialDesktop,
+            mobileImageUrl: BRAND_IMAGES.heroEditorialMobile,
+          }
+        : b
+    );
+  }, [dbBanners]);
   const deliveryZones = dbZones.length > 0 ? dbZones : SEED_DELIVERY_ZONES;
   const settings = useMemo<WebsiteSettings>(() => {
     if (!dbSettings) return SEED_SETTINGS;

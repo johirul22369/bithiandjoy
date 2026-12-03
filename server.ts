@@ -47,8 +47,30 @@ if (firebaseProjectId && firebaseProjectId !== 'remixed-project-id') {
   }
 }
 
-// Ephemeral in-memory fallback session secret (overridden by process.env.SESSION_SECRET if set)
-const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+// Server-local data directory (gitignored) so admin passcode & 2FA survive server restarts
+const DATA_DIR = path.resolve(__dirname, '.data');
+const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
+const SESSION_KEY_FILE = path.join(DATA_DIR, 'session-secret.key');
+const UPLOADS_DIR = path.resolve(__dirname, 'public', 'uploads');
+
+function loadOrCreateSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret) return envSecret;
+  try {
+    if (fs.existsSync(SESSION_KEY_FILE)) {
+      const saved = fs.readFileSync(SESSION_KEY_FILE, 'utf8').trim();
+      if (saved.length >= 32) return saved;
+    }
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const created = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_KEY_FILE, created, { mode: 0o600 });
+    return created;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = loadOrCreateSessionSecret();
 
 // Bootstrapped owner allowlist (can also be verified against Firestore admins doc on client)
 const ADMIN_ALLOWLIST = new Set([
@@ -56,7 +78,7 @@ const ADMIN_ALLOWLIST = new Set([
   'asjoy22369@gmail.com',
 ]);
 
-// Server-side in-memory state for first-run admin credential claim when env vars are unset
+// Server-side persisted state for first-run admin credential claim when env vars are unset
 interface ClaimedAdminCredentials {
   passcodeSalt: string;
   passcodeHash: string;
@@ -66,7 +88,29 @@ interface ClaimedAdminCredentials {
   claimedAt: number;
 }
 
-let claimedAdmin: ClaimedAdminCredentials | null = null;
+function loadClaimedAdmin(): ClaimedAdminCredentials | null {
+  try {
+    if (!fs.existsSync(ADMIN_AUTH_FILE)) return null;
+    const raw = JSON.parse(fs.readFileSync(ADMIN_AUTH_FILE, 'utf8')) as ClaimedAdminCredentials;
+    if (raw && raw.passcodeSalt && raw.passcodeHash && raw.totpSecretBase32) {
+      return raw;
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function saveClaimedAdmin(creds: ClaimedAdminCredentials): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(creds, null, 2), { mode: 0o600 });
+  } catch (err) {
+    console.error('Failed to persist claimed admin credentials:', err);
+  }
+}
+
+let claimedAdmin: ClaimedAdminCredentials | null = loadClaimedAdmin();
 
 // Rate limiting store for login / 2FA endpoints
 interface RateLimitEntry {
@@ -230,7 +274,14 @@ function getPaymentGatewayStatus() {
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '6mb' }));
+  app.use(express.json({ limit: '50mb' }));
+
+  try {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  } catch {
+    // non-fatal
+  }
+  app.use('/uploads', express.static(UPLOADS_DIR));
 
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -319,6 +370,7 @@ async function createServer() {
       claimedByEmail: email,
       claimedAt: Date.now(),
     };
+    saveClaimedAdmin(claimedAdmin);
 
     const otpauthUri = totp.toString();
     const qrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 2 });
@@ -428,6 +480,7 @@ async function createServer() {
         claimedByEmail: email,
         claimedAt: Date.now(),
       };
+      saveClaimedAdmin(claimedAdmin);
 
       resetRateLimit(rateKey);
       const qrDataUrl = await QRCode.toDataURL(totp.toString(), { width: 220, margin: 2 });
@@ -442,6 +495,7 @@ async function createServer() {
 
     claimedAdmin.passcodeSalt = salt;
     claimedAdmin.passcodeHash = hash;
+    saveClaimedAdmin(claimedAdmin);
     resetRateLimit(rateKey);
     return res.json({ success: true, regenerated2fa: false });
   });
@@ -479,6 +533,7 @@ async function createServer() {
     if (claimedAdmin) {
       claimedAdmin.passcodeSalt = salt;
       claimedAdmin.passcodeHash = hash;
+      saveClaimedAdmin(claimedAdmin);
     } else {
       const secret = process.env.ADMIN_TOTP_SECRET?.trim() || new OTPAuth.Secret({ size: 20 }).base32;
       claimedAdmin = {
@@ -489,6 +544,7 @@ async function createServer() {
         claimedByEmail: email,
         claimedAt: Date.now(),
       };
+      saveClaimedAdmin(claimedAdmin);
     }
 
     return res.json({ success: true });
@@ -554,6 +610,7 @@ async function createServer() {
         const idx = claimedAdmin.recoveryCodeHashes.indexOf(codeHash);
         if (idx !== -1) {
           claimedAdmin.recoveryCodeHashes.splice(idx, 1);
+          saveClaimedAdmin(claimedAdmin);
           totpOk = true;
         }
       }
@@ -585,6 +642,55 @@ async function createServer() {
       return res.status(401).json({ valid: false });
     }
     return res.json({ valid: true, email: session.email, expiresAt: session.exp });
+  });
+
+  // Authenticated Admin Media Upload fallback (images & videos)
+  app.post('/api/admin/upload', async (req: Request, res: Response) => {
+    const decoded = await verifyFirebaseBearer(req);
+    if (!decoded || !decoded.email || !decoded.email_verified) {
+      return res.status(401).json({ error: 'Verified Firebase sign-in required.' });
+    }
+    if (!ADMIN_ALLOWLIST.has(decoded.email.toLowerCase())) {
+      return res.status(403).json({ error: 'Not authorized.' });
+    }
+    const sessionToken = req.headers['x-admin-session'];
+    if (typeof sessionToken !== 'string' || !verifyAdminSessionToken(sessionToken)) {
+      return res.status(401).json({ error: 'Valid admin 2FA session required.' });
+    }
+
+    const folderRaw = typeof req.body?.folder === 'string' ? req.body.folder : 'products';
+    const folder = ['products', 'videos', 'categories', 'banners', 'branding'].includes(folderRaw)
+      ? folderRaw
+      : 'products';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.toLowerCase() : '';
+    const base64Data = typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
+
+    const extByMime: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/jpg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'video/mp4': 'mp4',
+      'video/webm': 'webm',
+      'video/quicktime': 'mov',
+    };
+    const ext = extByMime[mimeType];
+    if (!ext || !base64Data) {
+      return res.status(400).json({ error: 'Unsupported media file format.' });
+    }
+
+    const buf = Buffer.from(base64Data, 'base64');
+    if (buf.length === 0 || buf.length > 35 * 1024 * 1024) {
+      return res.status(400).json({ error: 'File size exceeds allowed 35 MB limit.' });
+    }
+
+    const targetDir = path.join(UPLOADS_DIR, folder);
+    fs.mkdirSync(targetDir, { recursive: true });
+    const fileName = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    fs.writeFileSync(path.join(targetDir, fileName), buf);
+
+    return res.json({ url: `/uploads/${folder}/${fileName}` });
   });
 
   // ---------------------------------------------------------------------------

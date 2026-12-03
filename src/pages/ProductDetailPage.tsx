@@ -56,6 +56,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
   );
 
   const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [imgError, setImgError] = useState(false);
   const [showVideo, setShowVideo] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [selectedSize, setSelectedSize] = useState('');
@@ -73,7 +74,9 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
   useEffect(() => {
     if (!product) return;
     setActiveImageIdx(0);
+    setImgError(false);
     setShowVideo(false);
+    setZoomed(false);
     setSelectedSize(product.sizes[0] || 'Standard');
     setSelectedColor(product.colors[0] || 'Default');
     setQty(1);
@@ -205,9 +208,9 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
         const videoSource = parseVideoUrl(product.videoUrl);
         const hasValidVideo = Boolean(videoSource && videoSource.kind !== 'invalid');
         return (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
             {/* Left: Sticky Gallery with Multi-Photo Switcher, Zoom & Optional Tutorial Video */}
-            <div className="lg:col-span-7 space-y-4 lg:sticky lg:top-24">
+            <div className="lg:col-span-6 space-y-4 lg:sticky lg:top-24">
               {showVideo && hasValidVideo && videoSource ? (
                 <div className="space-y-2">
                   <div className="relative aspect-[4/3] bg-black rounded-xl overflow-hidden border border-[#E5DEC9]">
@@ -265,21 +268,32 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
                 </div>
               ) : (
                 <div
-                  onClick={() => setZoomed((z) => !z)}
+                  onClick={() => !imgError && setZoomed((z) => !z)}
                   className="relative aspect-[4/3] bg-[#F2EDE2] rounded-xl overflow-hidden border border-[#E5DEC9] cursor-zoom-in"
                 >
-                  <img
-                    src={product.images[activeImageIdx] || product.images[0]}
-                    alt={product.title}
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover transition-transform duration-300 ${
-                      zoomed ? 'scale-150 cursor-zoom-out' : 'scale-100'
-                    }`}
-                  />
-                  <span className="absolute bottom-3 right-3 px-2.5 py-1.5 rounded-lg bg-black/60 text-white text-[11px] inline-flex items-center gap-1.5">
-                    <ZoomIn className="w-3.5 h-3.5" />
-                    <span>{zoomed ? 'Click to reset zoom' : 'Click to zoom'}</span>
-                  </span>
+                  {imgError || !(product.images[activeImageIdx] || product.images[0]) ? (
+                    <div className="w-full h-full flex flex-col items-center justify-center text-[#7A6332] bg-[#EFE9DC] p-6 text-center">
+                      <ShoppingBag className="w-10 h-10 mb-2 opacity-70" />
+                      <p className="font-display text-xl font-semibold">{product.title}</p>
+                      <p className="text-xs text-[#6B665C] mt-1">JOY &amp; BITHI Atelier Piece</p>
+                    </div>
+                  ) : (
+                    <img
+                      src={product.images[activeImageIdx] || product.images[0]}
+                      alt={product.title}
+                      referrerPolicy="no-referrer"
+                      onError={() => setImgError(true)}
+                      className={`w-full h-full object-cover transition-transform duration-300 ${
+                        zoomed ? 'scale-150 cursor-zoom-out' : 'scale-100'
+                      }`}
+                    />
+                  )}
+                  {!imgError && (
+                    <span className="absolute bottom-3 right-3 px-2.5 py-1.5 rounded-lg bg-black/60 text-white text-[11px] inline-flex items-center gap-1.5">
+                      <ZoomIn className="w-3.5 h-3.5" />
+                      <span>{zoomed ? 'Click to reset zoom' : 'Click to zoom'}</span>
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -292,6 +306,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
                       onClick={() => {
                         setShowVideo(false);
                         setActiveImageIdx(idx);
+                        setImgError(false);
                         setZoomed(false);
                       }}
                       className={`w-20 h-20 rounded-lg overflow-hidden border-2 shrink-0 ${
@@ -328,7 +343,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
             </div>
 
         {/* Right: Sticky Purchase Module */}
-        <div className="lg:col-span-5 bg-white border border-[#E5DEC9] rounded-xl p-6 sm:p-8 space-y-6 lg:sticky lg:top-24">
+        <div className="lg:col-span-6 bg-[#FFFDF8] border border-[#E5DEC9] rounded-xl p-6 sm:p-8 space-y-6 lg:sticky lg:top-24 shadow-sm">
           <div>
             <p className="text-xs uppercase tracking-[0.16em] text-[#7A6332]">
               {product.categoryName}

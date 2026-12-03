@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Ban, CheckCircle2, FileText, KeyRound, Plus, Search, Shield, Trash2, XCircle } from 'lucide-react';
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { uploadBrandAsset } from '../lib/storageUpload';
 import {
   formatBDT,
@@ -67,6 +67,14 @@ async function logAudit(
   });
 }
 
+function getErrorText(err: unknown, fallback: string): string {
+  console.error('Admin operation error:', err);
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
 // ============================================================================
 // 1. ORDER MANAGEMENT
 // ============================================================================
@@ -82,6 +90,7 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState('');
+  const [actionErr, setActionErr] = useState('');
 
   const [nextStatus, setNextStatus] = useState<OrderStatus>('Order Confirmed');
   const [nextPayStatus, setNextPayStatus] = useState<PaymentStatus>('Unpaid (COD)');
@@ -120,6 +129,7 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
     if (!selectedOrder || !user) return;
     setSaving(true);
     setActionMsg('');
+    setActionErr('');
 
     const newHistory = [
       ...selectedOrder.statusHistory,
@@ -132,23 +142,29 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
     ].slice(-20);
 
     try {
+      const trackRef = doc(db, 'orderTracking', selectedOrder.trackingLookupId);
+      const trackSnap = await getDoc(trackRef);
+
       const batch = writeBatch(db);
-      batch.set(
-        doc(db, 'orders', selectedOrder.id),
-        {
-          ...selectedOrder,
+      batch.update(doc(db, 'orders', selectedOrder.id), {
+        status: nextStatus,
+        paymentStatus: nextPayStatus,
+        paymentVerified: nextVerified,
+        courierTrackingCode: courierCode.trim(),
+        statusHistory: newHistory,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (trackSnap.exists()) {
+        batch.update(trackRef, {
           status: nextStatus,
-          paymentStatus: nextPayStatus,
-          paymentVerified: nextVerified,
-          courierTrackingCode: courierCode.trim(),
           statusHistory: newHistory,
+          paymentStatus: nextPayStatus,
+          courierTrackingCode: courierCode.trim(),
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      batch.set(
-        doc(db, 'orderTracking', selectedOrder.trackingLookupId),
-        {
+        });
+      } else {
+        batch.set(trackRef, {
           orderNumber: selectedOrder.orderNumber,
           status: nextStatus,
           statusHistory: newHistory,
@@ -158,12 +174,12 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
           totalAmount: selectedOrder.totalAmount,
           deliveryCharge: selectedOrder.deliveryCharge,
           courierTrackingCode: courierCode.trim(),
-          itemCount: selectedOrder.items.reduce((s, i) => s + i.quantity, 0),
+          itemCount: Math.max(1, selectedOrder.items.reduce((s, i) => s + i.quantity, 0)),
           createdAt: selectedOrder.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+        });
+      }
+
       await batch.commit();
       await logAudit(
         user.uid,
@@ -176,7 +192,7 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
       setSelectedOrder(null);
       setActionMsg(`Order ${selectedOrder.orderNumber} updated.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `orders/${selectedOrder.id}`);
+      setActionErr(getErrorText(err, 'Failed to update order status.'));
     } finally {
       setSaving(false);
     }
@@ -185,6 +201,7 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
   const handleRejectOrder = async (ord: Order) => {
     if (!user) return;
     setActionMsg('');
+    setActionErr('');
     const rejectedHistory = [
       ...ord.statusHistory,
       {
@@ -196,6 +213,9 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
     ].slice(-20);
 
     try {
+      const trackRef = doc(db, 'orderTracking', ord.trackingLookupId);
+      const trackSnap = await getDoc(trackRef);
+
       const batch = writeBatch(db);
       batch.update(doc(db, 'orders', ord.id), {
         status: 'Cancelled',
@@ -203,9 +223,16 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
         statusHistory: rejectedHistory,
         updatedAt: serverTimestamp(),
       });
-      batch.set(
-        doc(db, 'orderTracking', ord.trackingLookupId),
-        {
+
+      if (trackSnap.exists()) {
+        batch.update(trackRef, {
+          status: 'Cancelled',
+          statusHistory: rejectedHistory,
+          paymentStatus: ord.paymentMethod === 'cod' ? 'Unpaid (COD)' : 'Failed',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(trackRef, {
           orderNumber: ord.orderNumber,
           status: 'Cancelled',
           statusHistory: rejectedHistory,
@@ -215,12 +242,12 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
           totalAmount: ord.totalAmount,
           deliveryCharge: ord.deliveryCharge,
           courierTrackingCode: ord.courierTrackingCode || '',
-          itemCount: ord.items.reduce((s, i) => s + i.quantity, 0),
+          itemCount: Math.max(1, ord.items.reduce((s, i) => s + i.quantity, 0)),
           createdAt: ord.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+        });
+      }
+
       await batch.commit();
       await logAudit(
         user.uid,
@@ -232,13 +259,14 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
       );
       setActionMsg(`Order ${ord.orderNumber} rejected.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `orders/${ord.id}`);
+      setActionErr(getErrorText(err, 'Failed to reject order.'));
     }
   };
 
   const handleDeleteFakeOrder = async (ord: Order) => {
     if (!user) return;
     setActionMsg('');
+    setActionErr('');
     try {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'orders', ord.id));
@@ -256,7 +284,7 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
       if (selectedOrder?.id === ord.id) setSelectedOrder(null);
       setActionMsg(`Order ${ord.orderNumber} permanently removed.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `orders/${ord.id}`);
+      setActionErr(getErrorText(err, 'Failed to delete order.'));
     }
   };
 
@@ -273,6 +301,7 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
   const handleToggleBanFromOrder = async (ord: Order) => {
     if (!user) return;
     setActionMsg('');
+    setActionErr('');
     const normPhone = normalizeBdMobile(ord.mobile);
     const emailId = ord.email ? toEmailBanDocId(ord.email) : '';
     const currentlyBanned = isOrderBuyerBanned(ord);
@@ -354,7 +383,7 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
           : `Blocked mobile ${normPhone}${ord.userId !== 'guest' ? ' & user account' : ''}.`
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'bannedUsers');
+      setActionErr(getErrorText(err, 'Failed to update customer ban status.'));
     }
   };
 
@@ -395,6 +424,11 @@ export const AdminOrdersPanel: React.FC<{ orders: Order[]; bannedUsers?: BannedU
       {actionMsg && (
         <div className="px-4 py-2.5 rounded-lg bg-[#F3EFE6] border border-[#E5DEC9] text-xs text-[#141414] font-medium">
           {actionMsg}
+        </div>
+      )}
+      {actionErr && (
+        <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+          {actionErr}
         </div>
       )}
 
@@ -792,7 +826,7 @@ export const AdminCustomersPanel: React.FC<{
       setTargetInput('');
       setNotice(`Banned ${resolvedType}: ${targetValue}`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `bannedUsers/${banId}`);
+      setNotice(`Error: ${getErrorText(err, 'Unable to apply ban.')}`);
     }
   };
 
@@ -885,7 +919,7 @@ export const AdminCustomersPanel: React.FC<{
       );
       setNotice(`${currentlyBanned ? 'Unbanned' : 'Banned'} ${entry.displayName}.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `bannedUsers/${entry.uid || entry.phone}`);
+      setNotice(`Error: ${getErrorText(err, 'Unable to update user status.')}`);
     }
   };
 
@@ -909,7 +943,7 @@ export const AdminCustomersPanel: React.FC<{
       await logAudit(user.uid, user.email || '', 'UNBAN_TARGET', 'bannedUsers', ban.id, `Removed restriction for ${ban.targetValue}`);
       setNotice(`Removed block on ${ban.targetValue}.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `bannedUsers/${ban.id}`);
+      setNotice(`Error: ${getErrorText(err, 'Unable to unban target.')}`);
     }
   };
 
@@ -1136,11 +1170,25 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
   const [flashActive, setFlashActive] = useState(Boolean(settings.flashSaleActive));
   const [flashTitle, setFlashTitle] = useState(settings.flashSaleTitle || '');
   const [flashEnd, setFlashEnd] = useState(settings.flashSaleEndsAt?.slice(0, 16) || '');
+  const [promoMsg, setPromoMsg] = useState('');
+  const [promoErr, setPromoErr] = useState('');
+
+  useEffect(() => {
+    setFlashActive(Boolean(settings.flashSaleActive));
+    setFlashTitle(settings.flashSaleTitle || '');
+    setFlashEnd(settings.flashSaleEndsAt?.slice(0, 16) || '');
+  }, [settings]);
 
   const handleAddCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !code.trim()) return;
+    setPromoMsg('');
+    setPromoErr('');
     const upper = code.trim().toUpperCase().replace(/[^A-Z0-9_\-]/g, '');
+    if (upper.length < 3) {
+      setPromoErr('Coupon code must contain at least 3 alphanumeric characters.');
+      return;
+    }
     try {
       await setDoc(doc(db, 'coupons', upper), {
         code: upper,
@@ -1156,30 +1204,67 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
       });
       await logAudit(user.uid, user.email || '', 'CREATE_COUPON', 'coupons', upper, `Created coupon ${upper}`);
       setCode('');
+      setPromoMsg(`Coupon ${upper} created.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `coupons/${upper}`);
+      setPromoErr(getErrorText(err, 'Unable to create coupon.'));
     }
   };
 
   const saveFlashSale = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    await setDoc(
-      doc(db, 'websiteSettings', 'main'),
-      {
-        ...settings,
+    setPromoMsg('');
+    setPromoErr('');
+    try {
+      await setDoc(doc(db, 'websiteSettings', 'main'), {
+        brandName: settings.brandName,
+        tagline: settings.tagline,
+        announcementText: settings.announcementText || '',
+        announcementActive: Boolean(settings.announcementActive),
+        logoLightUrl: settings.logoLightUrl || '',
+        logoDarkUrl: settings.logoDarkUrl || '',
+        whatsappNumber: settings.whatsappNumber,
+        telegramUsername: settings.telegramUsername,
+        telegramUrl: settings.telegramUrl,
+        supportEmail: settings.supportEmail,
+        ...(settings.paymentMethods ? { paymentMethods: settings.paymentMethods } : {}),
         flashSaleActive: flashActive,
-        flashSaleTitle: flashTitle,
+        flashSaleTitle: flashTitle.trim(),
         flashSaleEndsAt: flashEnd ? new Date(flashEnd).toISOString() : settings.flashSaleEndsAt || '',
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    await logAudit(user.uid, user.email || '', 'UPDATE_FLASH_SALE', 'websiteSettings', 'main', `Flash sale active=${flashActive}`);
+      });
+      await logAudit(user.uid, user.email || '', 'UPDATE_FLASH_SALE', 'websiteSettings', 'main', `Flash sale active=${flashActive}`);
+      setPromoMsg('Flash sale campaign saved live.');
+    } catch (err) {
+      setPromoErr(getErrorText(err, 'Unable to save flash sale settings.'));
+    }
+  };
+
+  const handleDeleteCoupon = async (couponId: string) => {
+    if (!user) return;
+    setPromoMsg('');
+    setPromoErr('');
+    try {
+      await deleteDoc(doc(db, 'coupons', couponId));
+      await logAudit(user.uid, user.email || '', 'DELETE_COUPON', 'coupons', couponId, `Deleted coupon ${couponId}`);
+      setPromoMsg(`Deleted coupon ${couponId}.`);
+    } catch (err) {
+      setPromoErr(getErrorText(err, 'Unable to delete coupon.'));
+    }
   };
 
   return (
     <div className="space-y-6">
+      {promoMsg && (
+        <div className="px-4 py-2.5 rounded-lg bg-[#F3EFE6] border border-[#E5DEC9] text-xs text-[#166534] font-medium">
+          {promoMsg}
+        </div>
+      )}
+      {promoErr && (
+        <div className="px-4 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+          {promoErr}
+        </div>
+      )}
       {/* Flash Sale Control */}
       <form onSubmit={saveFlashSale} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-4">
         <h2 className="font-display text-2xl font-semibold">Flash Sale Campaign</h2>
@@ -1314,7 +1399,7 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
                 <td className="py-3 px-4 text-right">
                   <button
                     type="button"
-                    onClick={() => user && deleteDoc(doc(db, 'coupons', cp.id))}
+                    onClick={() => handleDeleteCoupon(cp.id)}
                     className="p-1 text-red-700 hover:bg-red-50 rounded"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -1338,6 +1423,7 @@ export const AdminSettingsPanel: React.FC = () => {
   const [zones, setZones] = useState(deliveryZones);
   const [gwStatus, setGwStatus] = useState<Record<string, { configured?: boolean }> | null>(null);
   const [savedNotice, setSavedNotice] = useState('');
+  const [settingsErr, setSettingsErr] = useState('');
 
   useEffect(() => {
     setForm(settings);
@@ -1357,6 +1443,8 @@ export const AdminSettingsPanel: React.FC = () => {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    setSavedNotice('');
+    setSettingsErr('');
     try {
       await setDoc(doc(db, 'websiteSettings', 'main'), {
         brandName: form.brandName,
@@ -1378,23 +1466,29 @@ export const AdminSettingsPanel: React.FC = () => {
       await logAudit(user.uid, user.email || '', 'UPDATE_SETTINGS', 'websiteSettings', 'main', 'Updated branding, payment toggles & WhatsApp/Telegram contact settings');
       setSavedNotice('Website settings saved live.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'websiteSettings/main');
+      setSettingsErr(getErrorText(err, 'Unable to save website settings.'));
     }
   };
 
   const handleSaveZone = async (z: (typeof zones)[number]) => {
     if (!user) return;
-    await setDoc(doc(db, 'deliveryZones', z.id), {
-      name: z.name,
-      slug: z.slug,
-      charge: Number(z.charge),
-      freeDeliveryThreshold: Number(z.freeDeliveryThreshold),
-      estimatedDays: z.estimatedDays,
-      isActive: z.isActive,
-      updatedAt: serverTimestamp(),
-    });
-    await logAudit(user.uid, user.email || '', 'UPDATE_DELIVERY_ZONE', 'deliveryZones', z.id, `Updated ${z.name} charge to ${z.charge} BDT`);
-    setSavedNotice(`Updated delivery zone "${z.name}".`);
+    setSavedNotice('');
+    setSettingsErr('');
+    try {
+      await setDoc(doc(db, 'deliveryZones', z.id), {
+        name: z.name,
+        slug: z.slug,
+        charge: Number(z.charge),
+        freeDeliveryThreshold: Number(z.freeDeliveryThreshold),
+        estimatedDays: z.estimatedDays,
+        isActive: z.isActive,
+        updatedAt: serverTimestamp(),
+      });
+      await logAudit(user.uid, user.email || '', 'UPDATE_DELIVERY_ZONE', 'deliveryZones', z.id, `Updated ${z.name} charge to ${z.charge} BDT`);
+      setSavedNotice(`Updated delivery zone "${z.name}".`);
+    } catch (err) {
+      setSettingsErr(getErrorText(err, 'Unable to update delivery zone.'));
+    }
   };
 
   const updatePaymentField = <K extends keyof PaymentMethodToggle>(
@@ -1413,17 +1507,27 @@ export const AdminSettingsPanel: React.FC = () => {
   };
 
   const uploadLogo = async (file: File, field: 'logoLightUrl' | 'logoDarkUrl') => {
-    const url = await uploadBrandAsset(file, 'branding');
-    setForm((prev) => ({ ...prev, [field]: url }));
+    setSettingsErr('');
+    setSavedNotice('');
+    try {
+      const url = await uploadBrandAsset(file, 'branding');
+      setForm((prev) => ({ ...prev, [field]: url }));
+      setSavedNotice('Logo uploaded. Click "Save All Website Settings" to publish.');
+    } catch (err) {
+      setSettingsErr(getErrorText(err, 'Logo upload failed.'));
+    }
   };
 
   return (
     <div className="space-y-6">
       <form onSubmit={handleSaveSettings} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-2xl font-semibold">Website Branding &amp; Support Settings</h2>
           {savedNotice && <span className="text-xs text-[#166534] font-medium">{savedNotice}</span>}
         </div>
+        {settingsErr && (
+          <p className="text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">{settingsErr}</p>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
@@ -1722,6 +1826,7 @@ export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditL
   const [adminEmail, setAdminEmail] = useState('');
   const [adminName, setAdminName] = useState('');
   const [msg, setMsg] = useState('');
+  const [grantErr, setGrantErr] = useState('');
 
   const [newPasscode, setNewPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
@@ -1772,6 +1877,8 @@ export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditL
   const handleGrantAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !adminUid.trim() || !adminEmail.trim()) return;
+    setMsg('');
+    setGrantErr('');
     try {
       await setDoc(doc(db, 'admins', adminUid.trim()), {
         uid: adminUid.trim(),
@@ -1787,7 +1894,7 @@ export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditL
       setAdminName('');
       setMsg('Administrator added.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `admins/${adminUid.trim()}`);
+      setGrantErr(getErrorText(err, 'Unable to authorize admin UID.'));
     }
   };
 
@@ -1866,6 +1973,7 @@ export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditL
             Authorize Admin UID
           </button>
           {msg && <span className="text-xs text-[#166534]">{msg}</span>}
+          {grantErr && <span className="text-xs text-red-700">{grantErr}</span>}
         </div>
       </form>
 

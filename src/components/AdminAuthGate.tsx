@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, Lock, ShieldAlert, ShieldCheck, Smartphone } from 'lucide-react';
+import { KeyRound, Lock, RefreshCw, ShieldAlert, ShieldCheck, Smartphone } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BrandLogo } from './BrandLogo';
 
@@ -18,6 +18,9 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [statusInfo, setStatusInfo] = useState<AuthStatusResponse | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState('');
+  const [statusRetryKey, setStatusRetryKey] = useState(0);
+  const [sessionChecking, setSessionChecking] = useState(false);
 
   // First-run claim state
   const [newPasscode, setNewPasscode] = useState('');
@@ -33,16 +36,53 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
   const [reset2fa, setReset2fa] = useState(false);
   const [resetSuccessMsg, setResetSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [googleErr, setGoogleErr] = useState('');
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Validate persisted admin session token with server so stale/expired tokens don't stay unlocked
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin || !adminSessionToken) {
+      setSessionChecking(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSessionChecking(true);
+    fetch('/api/admin/auth/session-check', {
+      method: 'POST',
+      headers: { 'x-admin-session': adminSessionToken },
+    })
+      .then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as { valid?: boolean; email?: string };
+        if (!cancelled) {
+          if (!res.ok || !data.valid || (data.email && user.email && data.email.toLowerCase() !== user.email.toLowerCase())) {
+            setAdminSessionToken(null);
+          }
+        }
+      })
+      .catch(() => {
+        // Keep current token on transient network issue; user can still re-verify if API rejects
+      })
+      .finally(() => {
+        if (!cancelled) setSessionChecking(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAdmin, adminSessionToken, setAdminSessionToken]);
 
   useEffect(() => {
     if (!authReady || !user || !isAdmin) {
       setStatusInfo(null);
+      setStatusError('');
       return;
     }
 
     let cancelled = false;
     setStatusLoading(true);
+    setStatusError('');
     user
       .getIdToken()
       .then((idToken) =>
@@ -50,12 +90,24 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
           headers: { Authorization: `Bearer ${idToken}` },
         })
       )
-      .then((r) => r.json())
-      .then((data) => {
-        if (!cancelled) setStatusInfo(data as AuthStatusResponse);
+      .then(async (r) => {
+        const data = (await r.json().catch(() => ({}))) as AuthStatusResponse & { error?: string };
+        if (!r.ok) {
+          throw new Error(data.error || `Unable to check admin status (HTTP ${r.status}).`);
+        }
+        return data;
       })
-      .catch(() => {
-        if (!cancelled) setStatusInfo(null);
+      .then((data) => {
+        if (!cancelled) {
+          setStatusInfo(data);
+          setStatusError('');
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStatusInfo(null);
+          setStatusError(err instanceof Error ? err.message : 'Unable to reach admin security service.');
+        }
       })
       .finally(() => {
         if (!cancelled) setStatusLoading(false);
@@ -64,9 +116,21 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, isAdmin]);
+  }, [authReady, user, isAdmin, statusRetryKey]);
 
-  if (adminSessionToken && user && isAdmin) {
+  const handleGoogleSignIn = async () => {
+    setGoogleErr('');
+    setGoogleLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setGoogleErr(err instanceof Error ? err.message : 'Google sign-in popup was closed or blocked.');
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  if (adminSessionToken && user && isAdmin && !sessionChecking) {
     return <>{children}</>;
   }
 
@@ -93,7 +157,7 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
         },
         body: JSON.stringify({ passcode: newPasscode }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         qrDataUrl?: string;
         manualSecret?: string;
@@ -140,7 +204,7 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
           reset2fa,
         }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         success?: boolean;
         regenerated2fa?: boolean;
@@ -184,7 +248,7 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
         },
         body: JSON.stringify({ passcode, totpCode }),
       });
-      const data = (await res.json()) as { error?: string; verified?: boolean; sessionToken?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; verified?: boolean; sessionToken?: string };
       if (!res.ok || !data.verified || !data.sessionToken) {
         throw new Error(data.error || 'Verification failed.');
       }
@@ -219,21 +283,29 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
           </h1>
         </div>
 
-        {!authReady ? (
-          <p className="text-xs text-[#A89F8D]">Checking Firebase session...</p>
+        {!authReady || sessionChecking ? (
+          <p className="text-xs text-[#A89F8D]">
+            {sessionChecking ? 'Verifying admin security session...' : 'Checking Firebase session...'}
+          </p>
         ) : !user ? (
           <div className="space-y-4">
             <p className="text-sm text-[#CFC8BA] leading-relaxed">
               Sign in with your authorized owner Google account, followed by your Admin Passcode and
               Authenticator TOTP 2FA code.
             </p>
+            {googleErr && (
+              <div className="p-3 rounded-lg bg-red-950/50 border border-red-800/60 text-xs text-red-200">
+                {googleErr}
+              </div>
+            )}
             <button
               type="button"
-              onClick={() => signInWithGoogle()}
-              className="w-full py-3 px-5 bg-[#C6A25A] text-[#141414] text-xs font-bold uppercase tracking-[0.16em] rounded-lg hover:bg-[#D5B574] flex items-center justify-center gap-2"
+              disabled={googleLoading}
+              onClick={handleGoogleSignIn}
+              className="w-full py-3 px-5 bg-[#C6A25A] text-[#141414] text-xs font-bold uppercase tracking-[0.16em] rounded-lg hover:bg-[#D5B574] flex items-center justify-center gap-2 disabled:opacity-60"
             >
               <Lock className="w-4 h-4" />
-              <span>Sign In with Owner Google Account</span>
+              <span>{googleLoading ? 'Opening Google Sign-In...' : 'Sign In with Owner Google Account'}</span>
             </button>
           </div>
         ) : !isAdmin ? (
@@ -257,6 +329,33 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
           </div>
         ) : statusLoading ? (
           <p className="text-xs text-[#A89F8D]">Checking 2FA enrollment...</p>
+        ) : statusError ? (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-red-950/50 border border-red-800/60 text-xs text-red-200 flex items-start gap-3">
+              <ShieldAlert className="w-5 h-5 shrink-0 text-red-400" />
+              <div>
+                <p className="font-semibold">Admin Security Check Failed</p>
+                <p className="mt-1 leading-relaxed">{statusError}</p>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setStatusRetryKey((k) => k + 1)}
+                className="flex-1 py-2.5 px-4 bg-[#C6A25A] text-[#141414] text-xs font-bold uppercase tracking-wider rounded-lg inline-flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => logout()}
+                className="px-4 py-2.5 bg-[#2A2823] text-white text-xs rounded-lg"
+              >
+                Switch Account
+              </button>
+            </div>
+          </div>
         ) : statusInfo?.needsFirstRunSetup && !qrDataUrl ? (
           <form onSubmit={handleFirstRunClaim} className="space-y-4">
             <div className="p-3.5 rounded-lg bg-[#25231E] border border-[#3B362B] text-xs text-[#E5DEC9]">

@@ -18,11 +18,23 @@ export const ShopPage: React.FC = () => {
   const [selectedColor, setSelectedColor] = useState('all');
   const [inStockOnly, setInStockOnly] = useState(false);
   const [flashOnly, setFlashOnly] = useState(urlParams.get('flash') === '1');
+  const catalogMaxPrice = useMemo(() => {
+    const highest = Math.max(
+      15000,
+      ...products.map((p) => effectivePrice(p.regularPrice, p.discountPrice))
+    );
+    return Math.ceil(highest / 500) * 500;
+  }, [products]);
+
   const [maxPrice, setMaxPrice] = useState(15000);
   const [sortBy, setSortBy] = useState<SortOption>(
     (urlParams.get('sort') as SortOption) || 'popular'
   );
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+
+  useEffect(() => {
+    setMaxPrice((prev) => (prev < catalogMaxPrice && prev === 15000 ? catalogMaxPrice : Math.min(prev, catalogMaxPrice)));
+  }, [catalogMaxPrice]);
 
   useEffect(() => {
     const p = new URLSearchParams(route.split('?')[1] || '');
@@ -102,6 +114,11 @@ export const ShopPage: React.FC = () => {
     sortBy,
   ]);
 
+  const complementaryProducts = useMemo(() => {
+    const shownIds = new Set(filteredProducts.map((p) => p.id));
+    return products.filter((p) => !shownIds.has(p.id) && p.isAvailable).slice(0, 8);
+  }, [products, filteredProducts]);
+
   const resetFilters = () => {
     setQueryText('');
     setSelectedCat('all');
@@ -110,7 +127,7 @@ export const ShopPage: React.FC = () => {
     setSelectedColor('all');
     setInStockOnly(false);
     setFlashOnly(false);
-    setMaxPrice(15000);
+    setMaxPrice(catalogMaxPrice);
     setSortBy('popular');
   };
 
@@ -269,7 +286,7 @@ export const ShopPage: React.FC = () => {
               <input
                 type="range"
                 min={500}
-                max={15000}
+                max={catalogMaxPrice}
                 step={250}
                 value={maxPrice}
                 onChange={(e) => setMaxPrice(Number(e.target.value))}
@@ -351,7 +368,7 @@ export const ShopPage: React.FC = () => {
         </aside>
 
         {/* Product Grid */}
-        <section className="lg:col-span-9">
+        <section className="lg:col-span-9 space-y-10">
           {filteredProducts.length === 0 ? (
             <div className="bg-white border border-[#E5DEC9] rounded-xl p-12 text-center">
               <h2 className="font-display text-2xl font-semibold text-[#141414]">No matching pieces found</h2>
@@ -371,6 +388,36 @@ export const ShopPage: React.FC = () => {
               {filteredProducts.map((product) => (
                 <ProductCard key={product.id} product={product} />
               ))}
+            </div>
+          )}
+
+          {/* Prevent sparse / half-empty white grid space when a category or filter shows fewer than 4 items */}
+          {filteredProducts.length < 4 && complementaryProducts.length > 0 && (
+            <div className="pt-8 border-t border-[#E7E0D0]">
+              <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
+                <div>
+                  <p className="text-xs uppercase tracking-[0.18em] text-[#7A6332] font-medium">
+                    Curated For You
+                  </p>
+                  <h2 className="font-display text-2xl font-semibold text-[#141414] mt-0.5">
+                    Explore More Collection Pieces
+                  </h2>
+                </div>
+                {selectedCat !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="text-xs font-semibold text-[#7A6332] hover:underline"
+                  >
+                    View All Categories ({products.length})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-6">
+                {complementaryProducts.slice(0, 4).map((product) => (
+                  <ProductCard key={product.id} product={product} />
+                ))}
+              </div>
             </div>
           )}
         </section>
