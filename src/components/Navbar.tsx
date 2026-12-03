@@ -89,7 +89,12 @@ export const Navbar: React.FC = () => {
             onClick={() => navigate('/')}
             className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C6A25A] rounded"
           >
-            <BrandLogo variant="light" customLogoUrl={settings.logoLightUrl} />
+            <BrandLogo
+              variant="light"
+              brandName={settings.brandName}
+              tagline={settings.tagline}
+              customLogoUrl={settings.logoLightUrl}
+            />
           </button>
         </div>
 

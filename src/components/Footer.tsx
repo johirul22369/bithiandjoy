@@ -14,7 +14,12 @@ export const Footer: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 pb-12 border-b border-[#2A2823]">
           {/* Brand Column */}
           <div className="space-y-4">
-            <BrandLogo variant="dark" customLogoUrl={settings.logoDarkUrl} />
+            <BrandLogo
+              variant="dark"
+              brandName={settings.brandName}
+              tagline={settings.tagline}
+              customLogoUrl={settings.logoDarkUrl}
+            />
             <p className="text-sm text-[#B8B1A3] leading-relaxed max-w-xs">
               Contemporary Bangladeshi fashion and winter outerwear crafted with timeless tailoring,
               honest fabrics, and nationwide doorstep delivery.

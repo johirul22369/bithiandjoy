@@ -11,6 +11,7 @@ import {
   toEmailBanDocId,
 } from '../lib/formatters';
 import { useStore } from '../context/StoreContext';
+import { BrandLogo } from './BrandLogo';
 import { InvoiceModal } from './InvoiceModal';
 import type {
   AuditLog,
@@ -1529,6 +1530,32 @@ export const AdminSettingsPanel: React.FC = () => {
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">{settingsErr}</p>
         )}
 
+        {/* Live Brand Name & Logo Preview */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DEC9] flex flex-col justify-between gap-2">
+            <span className="text-[10px] uppercase tracking-[0.18em] text-[#7A6332] font-semibold">
+              Header Logo Preview (Light)
+            </span>
+            <BrandLogo
+              variant="light"
+              brandName={form.brandName}
+              tagline={form.tagline}
+              customLogoUrl={form.logoLightUrl}
+            />
+          </div>
+          <div className="p-4 rounded-xl bg-[#141414] border border-[#2E2C27] flex flex-col justify-between gap-2">
+            <span className="text-[10px] uppercase tracking-[0.18em] text-[#C6A25A] font-semibold">
+              Footer &amp; Admin Logo Preview (Dark)
+            </span>
+            <BrandLogo
+              variant="dark"
+              brandName={form.brandName}
+              tagline={form.tagline}
+              customLogoUrl={form.logoDarkUrl}
+            />
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium mb-1">Website Brand Name</label>
@@ -1898,8 +1925,62 @@ export const AdminSecurityPanel: React.FC<{ auditLogs: AuditLog[] }> = ({ auditL
     }
   };
 
+  const [envStatus, setEnvStatus] = useState<{
+    isEnvPasscodeConfigured?: boolean;
+    isEnvTotpConfigured?: boolean;
+    isEnvTotpValid?: boolean;
+    isSessionSecretConfigured?: boolean;
+    runningOnVercel?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    user
+      .getIdToken()
+      .then((t) => fetch('/api/admin/auth/status', { headers: { Authorization: `Bearer ${t}` } }))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setEnvStatus(d);
+      })
+      .catch(() => {});
+  }, [user]);
+
   return (
     <div className="space-y-6">
+      <div className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-3">
+        <h2 className="font-display text-2xl font-semibold flex items-center gap-2">
+          <Shield className="w-5 h-5 text-[#C6A25A]" />
+          <span>Vercel &amp; Environment Security Sync Status</span>
+        </h2>
+        <p className="text-xs text-[#524E46] leading-relaxed">
+          লাইভ ভার্সেল সাইটে নির্বিঘ্নে লগইন চালু রাখতে Vercel Settings -&gt; Environment Variables-এ{' '}
+          <code>ADMIN_PASSCODE</code>, <code>ADMIN_TOTP_SECRET</code> এবং <code>SESSION_SECRET</code>{' '}
+          বসিয়ে Redeploy করুন এবং Firebase Authentication -&gt; Authorized Domains-এ আপনার ডোমেইন যোগ করুন।
+        </p>
+        {envStatus && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono pt-1">
+            <div className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E5DEC9] flex items-center justify-between">
+              <span>ADMIN_PASSCODE</span>
+              <span className={envStatus.isEnvPasscodeConfigured ? 'text-[#166534] font-semibold' : 'text-[#9A3412]'}>
+                {envStatus.isEnvPasscodeConfigured ? 'Env Synced' : 'Local / Unset'}
+              </span>
+            </div>
+            <div className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E5DEC9] flex items-center justify-between">
+              <span>ADMIN_TOTP_SECRET</span>
+              <span className={envStatus.isEnvTotpValid ? 'text-[#166534] font-semibold' : 'text-[#9A3412]'}>
+                {envStatus.isEnvTotpValid ? 'Valid Base32' : envStatus.isEnvTotpConfigured ? 'Invalid Format' : 'Local / Unset'}
+              </span>
+            </div>
+            <div className="p-3 rounded-lg bg-[#FAF8F4] border border-[#E5DEC9] flex items-center justify-between">
+              <span>SESSION_SECRET</span>
+              <span className={envStatus.isSessionSecretConfigured ? 'text-[#166534] font-semibold' : 'text-[#9A3412]'}>
+                {envStatus.isSessionSecretConfigured ? 'Synced' : 'Recommended'}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
       <form onSubmit={handleChangePasscode} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-4">
         <h2 className="font-display text-2xl font-semibold flex items-center gap-2">
           <KeyRound className="w-5 h-5 text-[#C6A25A]" />

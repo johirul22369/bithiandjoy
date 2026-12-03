@@ -83,6 +83,7 @@ export const AdminDashboard: React.FC = () => {
     firestoreSeeded,
     seedFirestoreCatalog,
     syncStarterCatalog,
+    settings,
     logout,
     navigate,
   } = useStore();
@@ -446,7 +447,12 @@ export const AdminDashboard: React.FC = () => {
         <aside className="lg:w-64 bg-[#141414] text-[#FAF8F4] shrink-0 flex flex-col justify-between border-r border-[#2A2823]">
           <div>
             <div className="p-5 border-b border-[#2A2823]">
-              <BrandLogo variant="dark" compact={false} />
+              <BrandLogo
+                variant="dark"
+                brandName={settings.brandName}
+                tagline={settings.tagline}
+                customLogoUrl={settings.logoDarkUrl}
+              />
             </div>
             <nav className="p-3 space-y-1">
               {navItems.map((item) => {

@@ -1,5 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { KeyRound, Lock, RefreshCw, ShieldAlert, ShieldCheck, Smartphone } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BrandLogo } from './BrandLogo';
 
@@ -7,27 +16,49 @@ interface AuthStatusResponse {
   authorizedEmail: boolean;
   email: string;
   isEnvConfigured: boolean;
+  isEnvPasscodeConfigured?: boolean;
+  isEnvTotpConfigured?: boolean;
+  isEnvTotpValid?: boolean;
   hasTotpConfigured: boolean;
   needsFirstRunSetup: boolean;
+  needsEnvSetup?: boolean;
   hasPasscodeSetup?: boolean;
+  runningOnVercel?: boolean;
+  isSessionSecretConfigured?: boolean;
 }
 
 export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, authReady, isAdmin, signInWithGoogle, logout, adminSessionToken, setAdminSessionToken, navigate } =
-    useStore();
+  const {
+    user,
+    authReady,
+    isAdmin,
+    signInWithGoogle,
+    signInWithGoogleRedirect,
+    authError,
+    logout,
+    adminSessionToken,
+    setAdminSessionToken,
+    settings,
+    navigate,
+  } = useStore();
 
   const [statusInfo, setStatusInfo] = useState<AuthStatusResponse | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState('');
   const [statusRetryKey, setStatusRetryKey] = useState(0);
   const [sessionChecking, setSessionChecking] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState('');
 
-  // First-run claim state
+  // Track freshly issued token in this mount so we don't kick ourselves out on an immediate redundant check
+  const verifiedTokenRef = useRef<string | null>(null);
+
+  // First-run / TOTP generator state
   const [newPasscode, setNewPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [manualSecret, setManualSecret] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [copiedSecret, setCopiedSecret] = useState(false);
 
   // Login verify & Reset state
   const [passcode, setPasscode] = useState('');
@@ -39,10 +70,16 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
   const [googleErr, setGoogleErr] = useState('');
   const [googleLoading, setGoogleLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [generatingTotp, setGeneratingTotp] = useState(false);
 
-  // Validate persisted admin session token with server so stale/expired tokens don't stay unlocked
+  // Validate pre-existing persisted admin session token with server on mount/refresh
   useEffect(() => {
     if (!authReady || !user || !isAdmin || !adminSessionToken) {
+      setSessionChecking(false);
+      return;
+    }
+
+    if (verifiedTokenRef.current === adminSessionToken) {
       setSessionChecking(false);
       return;
     }
@@ -54,15 +91,31 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
       headers: { 'x-admin-session': adminSessionToken },
     })
       .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error('NON_JSON_API');
+        }
         const data = (await res.json().catch(() => ({}))) as { valid?: boolean; email?: string };
         if (!cancelled) {
-          if (!res.ok || !data.valid || (data.email && user.email && data.email.toLowerCase() !== user.email.toLowerCase())) {
+          if (
+            !res.ok ||
+            !data.valid ||
+            (data.email && user.email && data.email.toLowerCase() !== user.email.toLowerCase())
+          ) {
             setAdminSessionToken(null);
+            setSessionNotice(
+              'আগের অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে অথবা সার্ভার পুনরায় চালু হয়েছে। অনুগ্রহ করে পাসকোড ও ৬-ডিজিট কোড দিয়ে আবার আনলক করুন।'
+            );
+          } else {
+            verifiedTokenRef.current = adminSessionToken;
           }
         }
       })
       .catch(() => {
-        // Keep current token on transient network issue; user can still re-verify if API rejects
+        // On transient/non-JSON API issue, clear stale token and show clear gate form rather than hanging
+        if (!cancelled) {
+          setAdminSessionToken(null);
+        }
       })
       .finally(() => {
         if (!cancelled) setSessionChecking(false);
@@ -91,6 +144,12 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
         })
       )
       .then(async (r) => {
+        const contentType = r.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error(
+            'সার্ভার থেকে /api/admin/auth/status রেসপন্স পাওয়া যায়নি। Vercel ডিপ্লয়মেন্টে vercel.json এবং api/index.ts সিঙ্ক করে পুনরায় ডিপ্লয় করুন।'
+          );
+        }
         const data = (await r.json().catch(() => ({}))) as AuthStatusResponse & { error?: string };
         if (!r.ok) {
           throw new Error(data.error || `Unable to check admin status (HTTP ${r.status}).`);
@@ -126,6 +185,17 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (err) {
       setGoogleErr(err instanceof Error ? err.message : 'Google sign-in popup was closed or blocked.');
     } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    setGoogleErr('');
+    setGoogleLoading(true);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setGoogleErr(err instanceof Error ? err.message : 'Unable to start Google redirect sign-in.');
       setGoogleLoading(false);
     }
   };
@@ -173,6 +243,52 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
       setErrorMsg(err instanceof Error ? err.message : 'Initialization failed.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleGenerateTotpForEnv = async () => {
+    setErrorMsg('');
+    if (!user) return;
+    if (!passcode.trim()) {
+      setErrorMsg('প্রথমে আপনার নির্ধারিত ADMIN_PASSCODE বক্সে লিখুন, তারপর 2FA সিক্রেট তৈরি করুন।');
+      return;
+    }
+    setGeneratingTotp(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/auth/generate-totp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ passcode }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        qrDataUrl?: string;
+        manualSecret?: string;
+      };
+      if (!res.ok || !data.manualSecret) {
+        throw new Error(data.error || 'Unable to generate TOTP secret.');
+      }
+      setQrDataUrl(data.qrDataUrl || '');
+      setManualSecret(data.manualSecret);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to generate TOTP secret.');
+    } finally {
+      setGeneratingTotp(false);
+    }
+  };
+
+  const handleCopySecret = async () => {
+    if (!manualSecret) return;
+    try {
+      await navigator.clipboard.writeText(manualSecret);
+      setCopiedSecret(true);
+      setTimeout(() => setCopiedSecret(false), 2500);
+    } catch {
+      // clipboard blocked
     }
   };
 
@@ -236,6 +352,7 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
   const handleVerify2FA = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    setSessionNotice('');
     if (!user) return;
     setSubmitting(true);
     try {
@@ -248,10 +365,15 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
         },
         body: JSON.stringify({ passcode, totpCode }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Server API returned an invalid response. Please ensure Vercel /api functions are deployed.');
+      }
       const data = (await res.json().catch(() => ({}))) as { error?: string; verified?: boolean; sessionToken?: string };
       if (!res.ok || !data.verified || !data.sessionToken) {
         throw new Error(data.error || 'Verification failed.');
       }
+      verifiedTokenRef.current = data.sessionToken;
       setAdminSessionToken(data.sessionToken);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to verify credentials.');
@@ -260,15 +382,23 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const combinedGoogleErr = googleErr || authError;
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+
   return (
     <div className="min-h-screen bg-[#141414] text-[#FAF8F4] flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md bg-[#1C1C1C] border border-[#2E2C27] rounded-2xl p-7 sm:p-8 space-y-6 shadow-2xl">
-        <div className="flex items-center justify-between">
-          <BrandLogo variant="dark" />
+        <div className="flex items-center justify-between gap-3">
+          <BrandLogo
+            variant="dark"
+            brandName={settings.brandName}
+            tagline={settings.tagline}
+            customLogoUrl={settings.logoDarkUrl}
+          />
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="text-xs text-[#A89F8D] hover:text-white"
+            className="text-xs text-[#A89F8D] hover:text-white shrink-0"
           >
             Storefront
           </button>
@@ -283,6 +413,12 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
           </h1>
         </div>
 
+        {sessionNotice && (
+          <div className="p-3 rounded-lg bg-amber-950/50 border border-amber-700/60 text-xs text-amber-200 leading-relaxed">
+            {sessionNotice}
+          </div>
+        )}
+
         {!authReady || sessionChecking ? (
           <p className="text-xs text-[#A89F8D]">
             {sessionChecking ? 'Verifying admin security session...' : 'Checking Firebase session...'}
@@ -290,12 +426,18 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
         ) : !user ? (
           <div className="space-y-4">
             <p className="text-sm text-[#CFC8BA] leading-relaxed">
-              Sign in with your authorized owner Google account, followed by your Admin Passcode and
-              Authenticator TOTP 2FA code.
+              প্রথমে আপনার অনুমোদিত মালিকানাধীন Google অ্যাকাউন্ট দিয়ে সাইন-ইন করুন, এরপর Admin Passcode এবং
+              Authenticator 2FA কোড দিন।
             </p>
-            {googleErr && (
-              <div className="p-3 rounded-lg bg-red-950/50 border border-red-800/60 text-xs text-red-200">
-                {googleErr}
+            {combinedGoogleErr && (
+              <div className="p-3.5 rounded-lg bg-red-950/50 border border-red-800/60 text-xs text-red-200 space-y-1.5 leading-relaxed">
+                <p className="font-semibold text-red-100">সাইন-ইন ত্রুটি</p>
+                <p>{combinedGoogleErr}</p>
+                {currentHost && (
+                  <p className="text-[11px] text-amber-200 font-mono pt-1">
+                    Current Domain: {currentHost}
+                  </p>
+                )}
               </div>
             )}
             <button
@@ -306,6 +448,14 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
             >
               <Lock className="w-4 h-4" />
               <span>{googleLoading ? 'Opening Google Sign-In...' : 'Sign In with Owner Google Account'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={googleLoading}
+              onClick={handleGoogleRedirectSignIn}
+              className="w-full py-2.5 px-4 bg-[#26241F] border border-[#3B372E] text-[#EAE4D7] text-xs font-medium rounded-lg hover:border-[#C6A25A] transition-colors disabled:opacity-60"
+            >
+              Popup কাজ না করলে Redirect দিয়ে Google Sign-In করুন
             </button>
           </div>
         ) : !isAdmin ? (
@@ -362,8 +512,8 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
               <p className="font-semibold text-[#C6A25A]">First-Run Owner Security Setup</p>
               <p className="mt-1 leading-relaxed">
                 Set your server-hashed admin passcode and enroll Authenticator-App TOTP 2FA. (In
-                production, you can also configure <code>ADMIN_PASSCODE</code> and{' '}
-                <code>ADMIN_TOTP_SECRET</code> in environment secrets.)
+                production, configure <code>ADMIN_PASSCODE</code>, <code>ADMIN_TOTP_SECRET</code>, and{' '}
+                <code>SESSION_SECRET</code> in Vercel environment variables.)
               </p>
             </div>
             <div>
@@ -402,9 +552,9 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
             <div className="p-3.5 rounded-lg bg-[#25231E] border border-[#3B362B] text-xs text-[#E5DEC9]">
               <p className="font-semibold text-[#C6A25A]">Owner Passcode Recovery ({user.email})</p>
               <p className="mt-1 leading-relaxed">
-                Your verified Google Owner session authorizes you to set a new Admin Passcode.
-                {statusInfo?.isEnvConfigured &&
-                  ' Note: ADMIN_PASSCODE secret overrides runtime passcodes in production.'}
+                {(statusInfo?.isEnvConfigured || statusInfo?.runningOnVercel)
+                  ? 'আপনার পাসকোড ও TOTP সিক্রেট Vercel Environment Variables থেকে নিয়ন্ত্রিত হয়। পরিবর্তন করতে Vercel Settings -> Environment Variables-এ ADMIN_PASSCODE ও ADMIN_TOTP_SECRET আপডেট করে Redeploy করুন।'
+                  : 'Your verified Google Owner session authorizes you to set a new Admin Passcode.'}
               </p>
             </div>
             <div>
@@ -476,6 +626,57 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
           </form>
         ) : (
           <form onSubmit={handleVerify2FA} className="space-y-4">
+            {/* Live Vercel / Server Env Status Banner */}
+            {statusInfo && (statusInfo.runningOnVercel || statusInfo.needsEnvSetup || !statusInfo.hasTotpConfigured) && (
+              <div className="p-3.5 rounded-xl bg-[#25231E] border border-[#3B362B] text-[11px] text-[#E5DEC9] space-y-2">
+                <p className="font-semibold text-[#C6A25A]">
+                  {statusInfo.runningOnVercel ? 'Vercel Environment Sync Status' : 'Server Security Status'}
+                </p>
+                <div className="grid grid-cols-1 gap-1 font-mono">
+                  <div className="flex items-center justify-between">
+                    <span>ADMIN_PASSCODE</span>
+                    <span className={statusInfo.isEnvPasscodeConfigured || statusInfo.hasPasscodeSetup ? 'text-emerald-400' : 'text-red-400'}>
+                      {statusInfo.isEnvPasscodeConfigured ? 'Synced' : statusInfo.hasPasscodeSetup ? 'Local Claimed' : 'Missing'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>ADMIN_TOTP_SECRET</span>
+                    <span
+                      className={
+                        statusInfo.isEnvTotpValid || statusInfo.hasTotpConfigured
+                          ? 'text-emerald-400'
+                          : statusInfo.isEnvTotpConfigured
+                            ? 'text-amber-400'
+                            : 'text-red-400'
+                      }
+                    >
+                      {statusInfo.isEnvTotpValid
+                        ? 'Synced & Valid'
+                        : statusInfo.isEnvTotpConfigured
+                          ? 'Invalid Base32'
+                          : statusInfo.hasTotpConfigured
+                            ? 'Local Claimed'
+                            : 'Missing'}
+                    </span>
+                  </div>
+                  {statusInfo.runningOnVercel && (
+                    <div className="flex items-center justify-between">
+                      <span>SESSION_SECRET</span>
+                      <span className={statusInfo.isSessionSecretConfigured ? 'text-emerald-400' : 'text-amber-300'}>
+                        {statusInfo.isSessionSecretConfigured ? 'Synced' : 'Recommended (Add in Vercel)'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {(!statusInfo.isEnvPasscodeConfigured || !statusInfo.isEnvTotpValid) && statusInfo.runningOnVercel && (
+                  <p className="text-[#CFC8BA] leading-relaxed pt-1 border-t border-[#3B362B]">
+                    Vercel ড্যাশবোর্ডে Settings -&gt; Environment Variables-এ এই ভেরিয়েবলগুলো যোগ করে অবশ্যই{' '}
+                    <strong>Redeploy</strong> করুন।
+                  </p>
+                )}
+              </div>
+            )}
+
             {qrDataUrl && (
               <div className="p-4 rounded-xl bg-white text-[#141414] space-y-3 text-center">
                 <p className="text-xs font-semibold flex items-center justify-center gap-1.5">
@@ -483,9 +684,23 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
                   <span>Scan with Google Authenticator or Authy</span>
                 </p>
                 <img src={qrDataUrl} alt="TOTP 2FA QR Code" className="mx-auto w-44 h-44" />
-                <p className="text-[11px] font-mono bg-[#FAF8F4] p-2 rounded border border-[#E5DEC9] break-all">
-                  Secret: {manualSecret}
-                </p>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono bg-[#FAF8F4] p-2 rounded border border-[#E5DEC9]">
+                  <span className="truncate">ADMIN_TOTP_SECRET: {manualSecret}</span>
+                  <button
+                    type="button"
+                    onClick={handleCopySecret}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#141414] text-white shrink-0"
+                  >
+                    {copiedSecret ? <CheckCircle2 className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedSecret ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                {statusInfo?.runningOnVercel && (
+                  <p className="text-[11px] text-[#524E46] text-left leading-relaxed">
+                    উপরের <code>ADMIN_TOTP_SECRET</code> কপি করে Vercel Environment Variables-এ বসিয়ে Redeploy করলে
+                    স্ক্যান করা কোড দিয়েই সবসময় লগইন করতে পারবেন।
+                  </p>
+                )}
                 {recoveryCodes.length > 0 && (
                   <div className="text-left text-[11px] bg-[#FAF8F4] p-2.5 rounded border border-[#E5DEC9]">
                     <p className="font-semibold mb-1">One-Time Backup Recovery Codes (save safely):</p>
@@ -540,6 +755,21 @@ export const AdminAuthGate: React.FC<{ children: React.ReactNode }> = ({ childre
                 />
               </div>
             </div>
+
+            {statusInfo?.isEnvPasscodeConfigured && !statusInfo.hasTotpConfigured && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  disabled={generatingTotp}
+                  onClick={handleGenerateTotpForEnv}
+                  className="w-full py-2 px-3 bg-[#26241F] border border-[#C6A25A]/50 text-[#EAE4D7] text-xs rounded-lg hover:border-[#C6A25A]"
+                >
+                  {generatingTotp
+                    ? 'Generating 2FA Secret...'
+                    : 'Generate Valid ADMIN_TOTP_SECRET + QR Code for Vercel'}
+                </button>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs text-[#CFC8BA] mb-1">

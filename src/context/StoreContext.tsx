@@ -11,7 +11,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   auth,
   db,
@@ -51,6 +58,8 @@ interface StoreContextValue {
   adminSessionToken: string | null;
   setAdminSessionToken: (token: string | null) => void;
   signInWithGoogle: () => Promise<User | null>;
+  signInWithGoogleRedirect: () => Promise<void>;
+  authError: string;
   logout: () => Promise<void>;
 
   // Navigation
@@ -103,6 +112,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [authError, setAuthError] = useState('');
   const [adminSessionToken, setAdminSessionTokenState] = useState<string | null>(() => {
     try {
       return sessionStorage.getItem(SS_ADMIN_SESSION_KEY);
@@ -182,9 +192,39 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [route]);
 
-  // Initial Firestore connectivity check
+  // Initial Firestore connectivity check & redirect auth completion
   useEffect(() => {
     testConnection();
+    getRedirectResult(auth)
+      .then(async (res) => {
+        if (res?.user && res.user.emailVerified) {
+          try {
+            await setDoc(
+              doc(db, 'users', res.user.uid),
+              {
+                uid: res.user.uid,
+                displayName: res.user.displayName || 'Customer',
+                photoURL: res.user.photoURL || '',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          } catch {
+            // profile already exists
+          }
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('unauthorized-domain')) {
+          setAuthError(
+            `This domain (${window.location.hostname}) is not authorized in Firebase Authentication -> Settings -> Authorized Domains.`
+          );
+        } else {
+          setAuthError(msg);
+        }
+      });
   }, []);
 
   // Auth State & Admin Check
@@ -539,25 +579,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
-    const res = await signInWithPopup(auth, googleProvider);
-    if (res.user && res.user.emailVerified) {
-      try {
-        await setDoc(
-          doc(db, 'users', res.user.uid),
-          {
-            uid: res.user.uid,
-            displayName: res.user.displayName || 'Customer',
-            photoURL: res.user.photoURL || '',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      } catch {
-        // user profile might already exist with immutable createdAt; handled cleanly
+    setAuthError('');
+    try {
+      const res = await signInWithPopup(auth, googleProvider);
+      if (res.user && res.user.emailVerified) {
+        try {
+          await setDoc(
+            doc(db, 'users', res.user.uid),
+            {
+              uid: res.user.uid,
+              displayName: res.user.displayName || 'Customer',
+              photoURL: res.user.photoURL || '',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch {
+          // user profile might already exist with immutable createdAt; handled cleanly
+        }
       }
+      return res.user;
+    } catch (err) {
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: string }).code) : '';
+      if (code === 'auth/unauthorized-domain') {
+        const msg = `ডোমেইন (${window.location.hostname}) Firebase-এ অনুমোদিত নয়। Firebase Console -> Authentication -> Settings -> Authorized Domains-এ "${window.location.hostname}" যোগ করুন।`;
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      if (code === 'auth/popup-blocked' || code === 'auth/cancelled-popup-request') {
+        const msg = 'ব্রাউজারে Google পপ-আপ ব্লক হয়েছে। নিচের Redirect বাটন ব্যবহার করে লগইন করুন।';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      throw err;
     }
-    return res.user;
+  }, []);
+
+  const signInWithGoogleRedirect = useCallback(async () => {
+    setAuthError('');
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: string }).code) : '';
+      if (code === 'auth/unauthorized-domain') {
+        const msg = `ডোমেইন (${window.location.hostname}) Firebase-এ অনুমোদিত নয়। Firebase Console -> Authentication -> Settings -> Authorized Domains-এ "${window.location.hostname}" যোগ করুন।`;
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      throw err;
+    }
   }, []);
 
   const logout = useCallback(async () => {
@@ -883,6 +954,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     adminSessionToken,
     setAdminSessionToken,
     signInWithGoogle,
+    signInWithGoogleRedirect,
+    authError,
     logout,
     route,
     navigate,

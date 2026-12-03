@@ -16,13 +16,42 @@ export const DeploymentGuidePage: React.FC = () => {
       <div>
         <p className="text-xs uppercase tracking-[0.2em] text-[#7A6332]">JOY &amp; BITHI Operations</p>
         <h1 className="font-display text-4xl font-semibold text-[#141414] mt-1">
-          Production Deployment &amp; Domain Guide
+          Production Deployment &amp; Vercel Setup Guide
         </h1>
-        <p className="text-sm text-[#524E46] mt-2">
-          Honest checklist for connecting <strong>joyandbithi.com</strong>, configuring Bangladesh merchant
-          payment credentials, and enabling business email notifications.
+        <p className="text-sm text-[#524E46] mt-2 leading-relaxed">
+          Honest checklist for running <strong>joyandbithi.com</strong> on Vercel or Cloud Run, syncing admin
+          login secrets, and configuring Firebase Authorized Domains.
         </p>
       </div>
+
+      {/* Vercel Admin Login Fix Checklist */}
+      <section className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-3 text-sm text-[#3D3A35]">
+        <h2 className="font-display text-2xl font-semibold text-[#141414] flex items-center gap-2">
+          <ShieldCheck className="w-5 h-5 text-[#C6A25A]" />
+          <span>Vercel-এ অ্যাডমিন লগইন চালুর ৪টি ধাপ</span>
+        </h2>
+        <ol className="list-decimal pl-5 space-y-2 text-xs leading-relaxed">
+          <li>
+            <strong>Vercel Environment Variables যোগ করুন:</strong> Vercel Project -&gt; Settings -&gt; Environment
+            Variables-এ নিচের ৩টি ভেরিয়েবল Production/Preview সব এনভায়রনমেন্টে যোগ করুন:{' '}
+            <code>ADMIN_PASSCODE</code> (কমপক্ষে ৮ অক্ষর), <code>ADMIN_TOTP_SECRET</code> (Authenticator
+            অ্যাপের Base32 সিক্রেট, কোনো স্পেস ছাড়া), এবং <code>SESSION_SECRET</code> (যেকোনো ৩২+ অক্ষরের র‍্যান্ডম কী)।
+          </li>
+          <li>
+            <strong>Firebase Authorized Domains:</strong> Firebase Console -&gt; Authentication -&gt; Settings
+            -&gt; Authorized Domains-এ গিয়ে আপনার Vercel ডোমেইন (যেমন <code>your-project.vercel.app</code>) এবং
+            কাস্টম ডোমেইন <code>joyandbithi.com</code> যোগ করুন, নাহলে Google Sign-In পপ-আপ খুলতেই বন্ধ হয়ে যাবে।
+          </li>
+          <li>
+            <strong>Redeploy করুন:</strong> Environment Variables সেভ করার পর Vercel-এ অবশ্যই সর্বশেষ কমিটটি
+            নতুন করে <strong>Redeploy</strong> করুন (শুধু সেভ করলে পুরোনো বিল্ডে নতুন ভেরিয়েবল আসে না)।
+          </li>
+          <li>
+            <strong>API যাচাই করুন:</strong> ব্রাউজারে <code>/api/health</code> খুললে{' '}
+            <code>{`{"ok":true,"runtime":"vercel-serverless"}`}</code> দেখতে পাবেন।
+          </li>
+        </ol>
+      </section>
 
       {/* Live Integration Readiness */}
       <section className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-4">
@@ -63,15 +92,10 @@ export const DeploymentGuidePage: React.FC = () => {
           <Globe className="w-5 h-5 text-[#C6A25A]" />
           <span>Connecting Custom Domain: joyandbithi.com</span>
         </h2>
-        <p className="text-xs text-[#6B665C]">
-          Note: joyandbithi.com is not connected automatically in preview. Complete these DNS steps at your
-          domain registrar after deploying to Cloud Run / Firebase App Hosting:
-        </p>
         <ol className="list-decimal pl-5 space-y-2 text-xs leading-relaxed">
-          <li>Build production bundle with <code>npm run build</code> and start server via <code>npm start</code>.</li>
-          <li>Map <strong>joyandbithi.com</strong> and <strong>www.joyandbithi.com</strong> in your Cloud Run custom domain mapping panel.</li>
-          <li>Add the issued <code>A</code> / <code>AAAA</code> records for apex <code>@</code> and <code>CNAME</code> for <code>www</code> in your DNS registrar.</li>
-          <li>Wait for managed HTTPS/TLS certificate provisioning (15–30 minutes) and add <code>joyandbithi.com</code> to Firebase Authentication Authorized Domains.</li>
+          <li>Add <strong>joyandbithi.com</strong> and <strong>www.joyandbithi.com</strong> in Vercel Domains (or Cloud Run domain mapping).</li>
+          <li>Add the issued <code>A</code> / <code>CNAME</code> records in your DNS registrar.</li>
+          <li>Add <code>joyandbithi.com</code> to Firebase Authentication -&gt; Settings -&gt; Authorized Domains.</li>
         </ol>
       </section>
 
@@ -79,19 +103,17 @@ export const DeploymentGuidePage: React.FC = () => {
       <section className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-3">
         <h2 className="font-display text-2xl font-semibold text-[#141414] flex items-center gap-2">
           <Server className="w-5 h-5 text-[#C6A25A]" />
-          <span>Required Server Environment Secrets</span>
+          <span>Required Server Environment Variables</span>
         </h2>
         <pre className="p-4 rounded-lg bg-[#141414] text-[#EAE4D7] text-xs font-mono overflow-x-auto leading-relaxed">
-{`ADMIN_PASSCODE=<strong-owner-passcode>
-ADMIN_TOTP_SECRET=<base32-authenticator-secret>
-BKASH_APP_KEY=<bkash-merchant-app-key>
-BKASH_APP_SECRET=<bkash-merchant-app-secret>
-BKASH_USERNAME=<bkash-username>
-BKASH_PASSWORD=<bkash-password>
-NAGAD_MERCHANT_ID=<nagad-merchant-id>
-NAGAD_PRIVATE_KEY=<nagad-rsa-private-key>
-ROCKET_MERCHANT_ID=<rocket-merchant-id>
-ROCKET_SECRET_KEY=<rocket-secret-key>
+{`ADMIN_PASSCODE=<strong-owner-passcode-min-8-chars>
+ADMIN_TOTP_SECRET=<base32-authenticator-secret-no-spaces>
+SESSION_SECRET=<random-64-char-hex-string-for-vercel-sessions>
+GEMINI_API_KEY=<google-gemini-api-key>
+BKASH_APP_KEY=<optional-bkash-merchant-app-key>
+BKASH_APP_SECRET=<optional-bkash-merchant-app-secret>
+BKASH_USERNAME=<optional-bkash-username>
+BKASH_PASSWORD=<optional-bkash-password>
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USER=asjoy22369@gmail.com
@@ -100,16 +122,12 @@ SMTP_PASS=<gmail-app-password>`}
       </section>
 
       <section className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-2 text-xs text-[#4A463E]">
-        <h2 className="font-display text-xl font-semibold text-[#141414] flex items-center gap-2">
-          <ShieldCheck className="w-5 h-5 text-[#C6A25A]" />
-          <span>Security &amp; Firestore Checklist</span>
-        </h2>
         <p className="flex items-center gap-2">
           <Mail className="w-4 h-4 text-[#C6A25A]" />
           Business alerts are configured to target <strong>asjoy22369@gmail.com</strong> once SMTP secrets are provided.
         </p>
         <p>
-          Firestore Security Rules (`firestore.rules`) are verified with `@firebase/eslint-plugin-security-rules` and enforce server-timestamped writes, PII isolation, and admin-only mutations.
+          Firestore Security Rules (<code>firestore.rules</code>) enforce server-timestamped writes, PII isolation, and owner/admin-only catalog &amp; order mutations.
         </p>
       </section>
     </main>
