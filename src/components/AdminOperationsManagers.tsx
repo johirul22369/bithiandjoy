@@ -8,6 +8,7 @@ import {
   formatDateTime,
   isValidBdMobile,
   normalizeBdMobile,
+  normalizeEnglishDigits,
   toEmailBanDocId,
 } from '../lib/formatters';
 import { useStore } from '../context/StoreContext';
@@ -1160,9 +1161,9 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
   const { settings, user } = useStore();
   const [code, setCode] = useState('');
   const [type, setType] = useState<'percent' | 'fixed'>('percent');
-  const [value, setValue] = useState(10);
-  const [minOrder, setMinOrder] = useState(2000);
-  const [maxDiscount, setMaxDiscount] = useState(1500);
+  const [value, setValue] = useState('10');
+  const [minOrder, setMinOrder] = useState('2000');
+  const [maxDiscount, setMaxDiscount] = useState('1500');
   const [expiresAt, setExpiresAt] = useState('2027-03-31');
 
   const [flashActive, setFlashActive] = useState(Boolean(settings.flashSaleActive));
@@ -1187,13 +1188,18 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
       setPromoErr('Coupon code must contain at least 3 alphanumeric characters.');
       return;
     }
+    const numValue = Number(value || 0);
+    if (!Number.isFinite(numValue) || numValue <= 0) {
+      setPromoErr('Discount value must be greater than 0.');
+      return;
+    }
     try {
       await setDoc(doc(db, 'coupons', upper), {
         code: upper,
         discountType: type,
-        discountValue: Number(value),
-        minOrderAmount: Number(minOrder),
-        maxDiscountAmount: Number(maxDiscount),
+        discountValue: numValue,
+        minOrderAmount: Math.max(0, Number(minOrder || 0)),
+        maxDiscountAmount: Math.max(0, Number(maxDiscount || 0)),
         expiresAt: new Date(expiresAt).toISOString(),
         isActive: true,
         usageCount: 0,
@@ -1338,21 +1344,27 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
           <div>
             <label className="block text-xs font-medium mb-1">Value</label>
             <input
-              type="number"
-              min={1}
+              type="text"
+              inputMode="numeric"
+              lang="en"
+              dir="ltr"
               value={value}
-              onChange={(e) => setValue(Number(e.target.value))}
-              className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg"
+              onChange={(e) => setValue(normalizeEnglishDigits(e.target.value))}
+              placeholder="10"
+              className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg tabular-nums"
             />
           </div>
           <div>
             <label className="block text-xs font-medium mb-1">Min Order (৳)</label>
             <input
-              type="number"
-              min={0}
+              type="text"
+              inputMode="numeric"
+              lang="en"
+              dir="ltr"
               value={minOrder}
-              onChange={(e) => setMinOrder(Number(e.target.value))}
-              className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg"
+              onChange={(e) => setMinOrder(normalizeEnglishDigits(e.target.value))}
+              placeholder="0"
+              className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg tabular-nums"
             />
           </div>
           <div>
@@ -1369,11 +1381,14 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
           <div className="w-44">
             <label className="block text-xs font-medium mb-1">Max Cap (৳)</label>
             <input
-              type="number"
-              min={0}
+              type="text"
+              inputMode="numeric"
+              lang="en"
+              dir="ltr"
               value={maxDiscount}
-              onChange={(e) => setMaxDiscount(Number(e.target.value))}
-              className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg"
+              onChange={(e) => setMaxDiscount(normalizeEnglishDigits(e.target.value))}
+              placeholder="0"
+              className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg tabular-nums"
             />
           </div>
           <button
@@ -1431,6 +1446,7 @@ export const AdminSettingsPanel: React.FC = () => {
   const { settings, deliveryZones, user } = useStore();
   const [form, setForm] = useState(settings);
   const [zones, setZones] = useState(deliveryZones);
+  const [zoneInputs, setZoneInputs] = useState<Record<string, { charge: string; freeDeliveryThreshold: string }>>({});
   const [savedNotice, setSavedNotice] = useState('');
   const [settingsErr, setSettingsErr] = useState('');
 
@@ -1440,6 +1456,14 @@ export const AdminSettingsPanel: React.FC = () => {
 
   useEffect(() => {
     setZones(deliveryZones);
+    const nextInputs: Record<string, { charge: string; freeDeliveryThreshold: string }> = {};
+    deliveryZones.forEach((z) => {
+      nextInputs[z.id] = {
+        charge: String(z.charge ?? ''),
+        freeDeliveryThreshold: String(z.freeDeliveryThreshold ?? ''),
+      };
+    });
+    setZoneInputs(nextInputs);
   }, [deliveryZones]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -1488,17 +1512,20 @@ export const AdminSettingsPanel: React.FC = () => {
     if (!user) return;
     setSavedNotice('');
     setSettingsErr('');
+    const inputs = zoneInputs[z.id];
+    const chargeVal = Math.max(0, Number(inputs?.charge ?? z.charge) || 0);
+    const thresholdVal = Math.max(0, Number(inputs?.freeDeliveryThreshold ?? z.freeDeliveryThreshold) || 0);
     try {
       await setDoc(doc(db, 'deliveryZones', z.id), {
         name: z.name,
         slug: z.slug,
-        charge: Number(z.charge),
-        freeDeliveryThreshold: Number(z.freeDeliveryThreshold),
+        charge: chargeVal,
+        freeDeliveryThreshold: thresholdVal,
         estimatedDays: z.estimatedDays,
         isActive: z.isActive,
         updatedAt: serverTimestamp(),
       });
-      await logAudit(user.uid, user.email || '', 'UPDATE_DELIVERY_ZONE', 'deliveryZones', z.id, `Updated ${z.name} charge to ${z.charge} BDT`);
+      await logAudit(user.uid, user.email || '', 'UPDATE_DELIVERY_ZONE', 'deliveryZones', z.id, `Updated ${z.name} charge to ${chargeVal} BDT`);
       setSavedNotice(`Updated delivery zone "${z.name}".`);
     } catch (err) {
       setSettingsErr(getErrorText(err, 'Unable to update delivery zone.'));
@@ -1803,28 +1830,44 @@ export const AdminSettingsPanel: React.FC = () => {
                 <div>
                   <label className="block text-[11px] text-[#6B665C] mb-1">Charge (BDT ৳)</label>
                   <input
-                    type="number"
-                    value={z.charge}
-                    onChange={(e) =>
-                      setZones((prev) =>
-                        prev.map((item, i) => (i === idx ? { ...item, charge: Number(e.target.value) } : item))
-                      )
-                    }
+                    type="text"
+                    inputMode="numeric"
+                    lang="en"
+                    dir="ltr"
+                    value={zoneInputs[z.id]?.charge ?? String(z.charge ?? '')}
+                    onChange={(e) => {
+                      const clean = normalizeEnglishDigits(e.target.value);
+                      setZoneInputs((prev) => ({
+                        ...prev,
+                        [z.id]: {
+                          charge: clean,
+                          freeDeliveryThreshold: prev[z.id]?.freeDeliveryThreshold ?? String(z.freeDeliveryThreshold ?? ''),
+                        },
+                      }));
+                    }}
+                    placeholder="70"
                     className="w-full px-2.5 py-1.5 bg-white border border-[#E5DEC9] rounded tabular-nums"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] text-[#6B665C] mb-1">Free Delivery Above (৳)</label>
                   <input
-                    type="number"
-                    value={z.freeDeliveryThreshold}
-                    onChange={(e) =>
-                      setZones((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, freeDeliveryThreshold: Number(e.target.value) } : item
-                        )
-                      )
-                    }
+                    type="text"
+                    inputMode="numeric"
+                    lang="en"
+                    dir="ltr"
+                    value={zoneInputs[z.id]?.freeDeliveryThreshold ?? String(z.freeDeliveryThreshold ?? '')}
+                    onChange={(e) => {
+                      const clean = normalizeEnglishDigits(e.target.value);
+                      setZoneInputs((prev) => ({
+                        ...prev,
+                        [z.id]: {
+                          charge: prev[z.id]?.charge ?? String(z.charge ?? ''),
+                          freeDeliveryThreshold: clean,
+                        },
+                      }));
+                    }}
+                    placeholder="5000"
                     className="w-full px-2.5 py-1.5 bg-white border border-[#E5DEC9] rounded tabular-nums"
                   />
                 </div>

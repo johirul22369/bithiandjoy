@@ -79,7 +79,7 @@ export async function uploadBrandAsset(file: File, folder: StorageFolder): Promi
     }).then((snapshot) => getDownloadURL(snapshot.ref));
 
     const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('Firebase Storage upload timed out')), 5000);
+      setTimeout(() => reject(new Error('Firebase Storage upload timed out')), 20000);
     });
 
     return await Promise.race([uploadPromise, timeoutPromise]);

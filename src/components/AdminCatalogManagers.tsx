@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Edit3, Film, Images, Plus, Star, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Edit3, Film, Images, Plus, Search, Star, Trash2, Upload, X } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { uploadBrandAsset, uploadMultipleProductImages } from '../lib/storageUpload';
 import { isSafeHttpUrl, parseVideoUrl } from '../lib/videoEmbed';
-import { formatBDT, slugify } from '../lib/formatters';
+import { formatBDT, normalizeEnglishDigits, slugify } from '../lib/formatters';
 import { useStore } from '../context/StoreContext';
 import type { BannerSlide, Category, ParentCategoryGroup, Product } from '../types/ecommerce';
 
@@ -29,7 +29,10 @@ function getCatalogErr(err: unknown, fallback: string): string {
 // ============================================================================
 // 1. PRODUCT MANAGER
 // ============================================================================
-export const AdminProductsPanel: React.FC = () => {
+export const AdminProductsPanel: React.FC<{
+  autoOpenNew?: boolean;
+  onAutoOpenHandled?: () => void;
+}> = ({ autoOpenNew, onAutoOpenHandled }) => {
   const {
     products,
     categories,
@@ -37,13 +40,18 @@ export const AdminProductsPanel: React.FC = () => {
     user,
     saveProductToCatalog,
     removeProductFromCatalog,
+    removeAllProductsFromCatalog,
     syncStarterCatalog,
   } = useStore();
   const [editing, setEditing] = useState<Partial<Product> | null>(null);
+  const [regularPriceInput, setRegularPriceInput] = useState('');
+  const [discountPriceInput, setDiscountPriceInput] = useState('');
+  const [stockInput, setStockInput] = useState('10');
   const [sizesInput, setSizesInput] = useState('S, M, L, XL');
   const [colorsInput, setColorsInput] = useState('Charcoal, Ivory');
   const [galleryImages, setGalleryImages] = useState<string[]>([]);
   const [imageUrlToAdd, setImageUrlToAdd] = useState('');
+  const [productSearch, setProductSearch] = useState('');
   const [uploadingImages, setUploadingImages] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -51,6 +59,8 @@ export const AdminProductsPanel: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmEditDelete, setConfirmEditDelete] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [listNotice, setListNotice] = useState('');
 
@@ -68,9 +78,9 @@ export const AdminProductsPanel: React.FC = () => {
       subcategoryId: '',
       subcategoryName: '',
       videoUrl: '',
-      regularPrice: 3500,
-      discountPrice: 2950,
-      stock: 20,
+      regularPrice: 0,
+      discountPrice: 0,
+      stock: 10,
       isAvailable: true,
       isFeatured: true,
       isNewArrival: true,
@@ -78,17 +88,31 @@ export const AdminProductsPanel: React.FC = () => {
       isTrending: false,
       isFlashSale: false,
     });
+    setRegularPriceInput('');
+    setDiscountPriceInput('');
+    setStockInput('10');
     setSizesInput('S, M, L, XL');
     setColorsInput('Charcoal, Ivory');
     setGalleryImages(['/src/assets/images/product_winter_parka_1796219897861.jpg']);
     setImageUrlToAdd('');
   };
 
+  useEffect(() => {
+    if (autoOpenNew) {
+      openNew();
+      onAutoOpenHandled?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpenNew]);
+
   const openEdit = (p: Product) => {
     setErrorMsg('');
     setConfirmEditDelete(false);
     setConfirmDeleteId(null);
     setEditing(p);
+    setRegularPriceInput(p.regularPrice > 0 ? String(p.regularPrice) : '');
+    setDiscountPriceInput(p.discountPrice > 0 ? String(p.discountPrice) : '');
+    setStockInput(String(p.stock ?? 0));
     setSizesInput(p.sizes.join(', '));
     setColorsInput(p.colors.join(', '));
     setGalleryImages(p.images && p.images.length > 0 ? p.images : []);
@@ -174,8 +198,9 @@ export const AdminProductsPanel: React.FC = () => {
 
     const catObj = categories.find((c) => c.id === editing.categoryId);
     const subObj = subcategories.find((s) => s.id === editing.subcategoryId);
-    const cleanTitle = (editing.title || '').trim();
-    const cleanSku = (editing.sku || 'JB-001').trim().toUpperCase();
+    const cleanTitle = (editing.title || '').trim().slice(0, 160);
+    const cleanSku = (editing.sku || 'JB-001').trim().toUpperCase().slice(0, 64);
+    const cleanDesc = ((editing.description || '').trim() || 'Crafted by JOY & BITHI.').slice(0, 4000);
     if (cleanTitle.length < 2) {
       setErrorMsg('Product title must be at least 2 characters.');
       setSaving(false);
@@ -187,9 +212,9 @@ export const AdminProductsPanel: React.FC = () => {
       return;
     }
 
-    const titleSlug = slugify(cleanTitle);
+    const titleSlug = slugify(cleanTitle).slice(0, 160).replace(/^-|-$/g, '');
     const id = editing.id || `prod_${titleSlug || 'item'}_${Date.now().toString(36)}`;
-    const fallbackSlug = id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    const fallbackSlug = id.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 180).replace(/^-|-$/g, '') || 'product-item';
     const slug = titleSlug.length >= 2 ? titleSlug : fallbackSlug;
     const images = galleryImages.filter((url) => isSafeHttpUrl(url)).slice(0, 10);
     const sizes = sizesInput
@@ -202,24 +227,37 @@ export const AdminProductsPanel: React.FC = () => {
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 12);
+    const safeCategoryId =
+      (editing.categoryId || catObj?.id || 'cat-winter-collection').replace(/[^a-zA-Z0-9_-]/g, '') ||
+      'cat-winter-collection';
+
+    const parsedRegular = Math.max(0, Number(normalizeEnglishDigits(regularPriceInput) || 0));
+    const parsedDiscount = Math.max(0, Number(normalizeEnglishDigits(discountPriceInput) || 0));
+    const parsedStock = Math.max(0, Math.floor(Number(normalizeEnglishDigits(stockInput) || 0)));
+
+    if (!regularPriceInput.trim() || parsedRegular <= 0) {
+      setErrorMsg('Please enter a valid Regular Price in English digits (e.g. 1500).');
+      setSaving(false);
+      return;
+    }
 
     const payload = {
       title: cleanTitle,
       slug,
-      description: (editing.description || 'Crafted by JOY & BITHI.').trim(),
+      description: cleanDesc,
       sku: cleanSku,
-      categoryId: editing.categoryId || catObj?.id || 'cat-winter-collection',
-      categoryName: catObj?.name || editing.categoryName || 'Winter Collection',
-      subcategoryId: subObj?.id || '',
-      subcategoryName: subObj?.name || '',
-      regularPrice: Number(editing.regularPrice || 0),
-      discountPrice: Number(editing.discountPrice || 0),
-      stock: Number(editing.stock || 0),
+      categoryId: safeCategoryId.slice(0, 128),
+      categoryName: (catObj?.name || editing.categoryName || 'Winter Collection').trim().slice(0, 80) || 'Winter Collection',
+      subcategoryId: (subObj?.id || '').slice(0, 128),
+      subcategoryName: (subObj?.name || '').slice(0, 80),
+      regularPrice: parsedRegular,
+      discountPrice: parsedDiscount,
+      stock: parsedStock,
       images: images.length > 0 ? images : ['/src/assets/images/product_winter_parka_1796219897861.jpg'],
-      ...(rawVideo ? { videoUrl: rawVideo } : { videoUrl: '' }),
+      videoUrl: rawVideo.slice(0, 1000),
       sizes,
       colors,
-      specifications: editing.specifications || [],
+      specifications: (editing.specifications || []).slice(0, 15),
       isAvailable: editing.isAvailable !== false,
       isFeatured: Boolean(editing.isFeatured),
       isNewArrival: Boolean(editing.isNewArrival),
@@ -278,23 +316,90 @@ export const AdminProductsPanel: React.FC = () => {
     }
   };
 
+  const handleClearAll = async () => {
+    if (!user || clearingAll) return;
+    setListNotice('');
+    setErrorMsg('');
+    setClearingAll(true);
+    try {
+      const removedCount = await removeAllProductsFromCatalog();
+      setEditing(null);
+      setConfirmClearAll(false);
+      setConfirmDeleteId(null);
+      setConfirmEditDelete(false);
+      setListNotice(
+        removedCount > 0
+          ? `Removed all ${removedCount} products from catalog.`
+          : 'Product catalog cleared.'
+      );
+    } catch (err) {
+      setErrorMsg(getCatalogErr(err, 'Unable to clear products. Check your admin permissions.'));
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        p.categoryName.toLowerCase().includes(q)
+    );
+  }, [products, productSearch]);
+
   const parsedEditingVideo = editing?.videoUrl ? parseVideoUrl(editing.videoUrl) : null;
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-2xl font-semibold">Products &amp; Inventory</h2>
           <p className="text-xs text-[#6B665C]">{products.length} products in catalog</p>
         </div>
-        <button
-          type="button"
-          onClick={openNew}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[#141414] text-white text-xs font-semibold rounded-lg"
-        >
-          <Plus className="w-4 h-4 text-[#C6A25A]" />
-          <span>Add Product</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {products.length > 0 &&
+            (confirmClearAll ? (
+              <>
+                <button
+                  type="button"
+                  disabled={clearingAll}
+                  onClick={handleClearAll}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-700 text-white text-xs font-semibold rounded-lg disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{clearingAll ? 'Removing All...' : `Confirm Remove All (${products.length})`}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingAll}
+                  onClick={() => setConfirmClearAll(false)}
+                  className="px-3 py-2 bg-[#F3EFE6] text-xs font-medium rounded-lg"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-50 border border-red-200 text-red-700 text-xs font-semibold rounded-lg hover:bg-red-100"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Remove All</span>
+              </button>
+            ))}
+          <button
+            type="button"
+            onClick={openNew}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#141414] text-white text-xs font-semibold rounded-lg"
+          >
+            <Plus className="w-4 h-4 text-[#C6A25A]" />
+            <span>Add Product</span>
+          </button>
+        </div>
       </div>
 
       {listNotice && (
@@ -309,36 +414,41 @@ export const AdminProductsPanel: React.FC = () => {
       )}
 
       {editing && (
-        <form onSubmit={handleSave} className="bg-white border border-[#E5DEC9] rounded-xl p-6 space-y-5">
-          <h3 className="font-display text-xl font-semibold">
-            {editing.id ? `Edit: ${editing.title}` : 'New Product'}
-          </h3>
+        <form onSubmit={handleSave} className="bg-white border border-[#E5DEC9] rounded-xl p-5 sm:p-6 space-y-5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-xl font-semibold">
+              {editing.id ? `Edit: ${editing.title}` : 'Add New Product'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null);
+                setConfirmEditDelete(false);
+              }}
+              className="p-1.5 text-[#6B665C] hover:text-[#141414] rounded-lg"
+              aria-label="Close form"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
           {errorMsg && <p className="text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">{errorMsg}</p>}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium mb-1">Product Title *</label>
+
+          {/* Essential Fields First */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="sm:col-span-2 lg:col-span-2">
+              <label className="block text-xs font-medium mb-1">Product Title (প্রোডাক্টের নাম) *</label>
               <input
                 type="text"
                 required
                 minLength={2}
                 value={editing.title || ''}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                placeholder="e.g. Premium Cotton Panjabi"
                 className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">SKU *</label>
-              <input
-                type="text"
-                required
-                minLength={2}
-                value={editing.sku || ''}
-                onChange={(e) => setEditing({ ...editing, sku: e.target.value })}
-                className="w-full px-3 py-2 text-sm font-mono border border-[#E5DEC9] rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Category</label>
+              <label className="block text-xs font-medium mb-1">Category *</label>
               <select
                 value={editing.categoryId || ''}
                 onChange={(e) => setEditing({ ...editing, categoryId: e.target.value, subcategoryId: '' })}
@@ -352,71 +462,56 @@ export const AdminProductsPanel: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Subcategory</label>
-              <select
-                value={editing.subcategoryId || ''}
-                onChange={(e) => setEditing({ ...editing, subcategoryId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg bg-white"
-              >
-                <option value="">None</option>
-                {subcategories
-                  .filter((s) => s.categoryId === editing.categoryId)
-                  .map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Stock Quantity</label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={editing.stock ?? 0}
-                onChange={(e) => setEditing({ ...editing, stock: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Regular Price (BDT ৳)</label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={editing.regularPrice ?? 0}
-                onChange={(e) => setEditing({ ...editing, regularPrice: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Discount Price (BDT ৳)</label>
-              <input
-                type="number"
-                min={0}
-                value={editing.discountPrice ?? 0}
-                onChange={(e) => setEditing({ ...editing, discountPrice: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Sizes (comma separated)</label>
+              <label className="block text-xs font-medium mb-1">Regular Price (৳ BDT) *</label>
               <input
                 type="text"
-                value={sizesInput}
-                onChange={(e) => setSizesInput(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg"
+                inputMode="numeric"
+                lang="en"
+                dir="ltr"
+                required
+                value={regularPriceInput}
+                onChange={(e) => setRegularPriceInput(normalizeEnglishDigits(e.target.value))}
+                placeholder="e.g. 1500"
+                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg tabular-nums font-medium"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Discount Price (৳ Optional)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                lang="en"
+                dir="ltr"
+                value={discountPriceInput}
+                onChange={(e) => setDiscountPriceInput(normalizeEnglishDigits(e.target.value))}
+                placeholder="Leave blank if no offer"
+                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Stock Quantity *</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                lang="en"
+                dir="ltr"
+                required
+                value={stockInput}
+                onChange={(e) => setStockInput(normalizeEnglishDigits(e.target.value))}
+                placeholder="e.g. 20"
+                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg tabular-nums"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium mb-1">Colors (comma separated)</label>
-            <input
-              type="text"
-              value={colorsInput}
-              onChange={(e) => setColorsInput(e.target.value)}
+            <label className="block text-xs font-medium mb-1">Description *</label>
+            <textarea
+              rows={2}
+              required
+              value={editing.description || ''}
+              onChange={(e) => setEditing({ ...editing, description: e.target.value })}
+              placeholder="Write short details about fabric, fit, and quality..."
               className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg"
             />
           </div>
@@ -505,91 +600,129 @@ export const AdminProductsPanel: React.FC = () => {
             </div>
           </div>
 
-          {/* Optional Product Tutorial / Showcase Video (Upload OR Any Platform URL) */}
-          <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DEC9] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-[#141414] flex items-center gap-1.5">
-                  <Film className="w-4 h-4 text-[#C6A25A]" />
-                  <span>Tutorial / Showcase Video (Optional)</span>
-                </p>
-                <p className="text-[11px] text-[#6B665C]">
-                  Upload a video directly from gallery OR paste a YouTube, YouTube Shorts, TikTok, Facebook, Instagram, or Vimeo link.
-                </p>
+          {/* Optional Extras (Collapsed by default to keep form quick & simple) */}
+          <details className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DEC9]">
+            <summary className="text-xs font-semibold text-[#141414] cursor-pointer select-none">
+              More Options: SKU, Sizes, Colors, Video &amp; Store Badges (Optional)
+            </summary>
+            <div className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">SKU *</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    value={editing.sku || ''}
+                    onChange={(e) => setEditing({ ...editing, sku: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E5DEC9] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Subcategory</label>
+                  <select
+                    value={editing.subcategoryId || ''}
+                    onChange={(e) => setEditing({ ...editing, subcategoryId: e.target.value })}
+                    className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-lg bg-white"
+                  >
+                    <option value="">None</option>
+                    {subcategories
+                      .filter((s) => s.categoryId === editing.categoryId)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Sizes (comma separated)</label>
+                  <input
+                    type="text"
+                    value={sizesInput}
+                    onChange={(e) => setSizesInput(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-white border border-[#E5DEC9] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Colors (comma separated)</label>
+                  <input
+                    type="text"
+                    value={colorsInput}
+                    onChange={(e) => setColorsInput(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-white border border-[#E5DEC9] rounded-lg"
+                  />
+                </div>
               </div>
-              <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-white border border-[#E5DEC9] text-[#141414] rounded-lg cursor-pointer hover:border-[#141414]">
-                <Upload className="w-3.5 h-3.5 text-[#C6A25A]" />
-                <span>{uploadingVideo ? 'Uploading Video...' : 'Upload Video from Gallery'}</span>
-                <input
-                  type="file"
-                  accept="video/*"
-                  onChange={handleVideoUpload}
-                  className="hidden"
-                />
-              </label>
+
+              <div className="p-3.5 rounded-xl bg-white border border-[#E5DEC9] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[#141414] flex items-center gap-1.5">
+                    <Film className="w-4 h-4 text-[#C6A25A]" />
+                    <span>Showcase Video (Optional)</span>
+                  </p>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#FAF8F4] border border-[#E5DEC9] text-[#141414] rounded-lg cursor-pointer hover:border-[#141414]">
+                    <Upload className="w-3.5 h-3.5 text-[#C6A25A]" />
+                    <span>{uploadingVideo ? 'Uploading...' : 'Upload Video'}</span>
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={handleVideoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <div className="flex gap-2 items-center">
+                  <input
+                    type="text"
+                    value={editing.videoUrl || ''}
+                    onChange={(e) => setEditing({ ...editing, videoUrl: e.target.value })}
+                    placeholder="https://youtube.com/... or TikTok link (optional)"
+                    className="flex-1 px-3 py-1.5 text-xs bg-white border border-[#E5DEC9] rounded-lg font-mono"
+                  />
+                  {editing.videoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditing({ ...editing, videoUrl: '' })}
+                      className="px-3 py-1.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                {parsedEditingVideo && parsedEditingVideo.kind !== 'invalid' && (
+                  <p className="text-[11px] text-[#166534] font-medium">
+                    Detected source: {parsedEditingVideo.platform}
+                  </p>
+                )}
+                {parsedEditingVideo?.kind === 'invalid' && (
+                  <p className="text-[11px] text-red-700">Invalid video URL. Please enter a valid https:// video link.</p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-4 text-xs">
+                {(
+                  [
+                    ['isAvailable', 'Available for Sale'],
+                    ['isFeatured', 'Featured'],
+                    ['isNewArrival', 'New Arrival'],
+                    ['isBestSeller', 'Best Seller'],
+                    ['isTrending', 'Trending'],
+                    ['isFlashSale', 'Flash Sale'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editing[key])}
+                      onChange={(e) => setEditing({ ...editing, [key]: e.target.checked })}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
             </div>
-
-            <div className="flex gap-2 items-center">
-              <input
-                type="text"
-                value={editing.videoUrl || ''}
-                onChange={(e) => setEditing({ ...editing, videoUrl: e.target.value })}
-                placeholder="https://youtube.com/... or https://tiktok.com/@.../video/... (Leave empty if no video)"
-                className="flex-1 px-3 py-2 text-xs bg-white border border-[#E5DEC9] rounded-lg font-mono"
-              />
-              {editing.videoUrl && (
-                <button
-                  type="button"
-                  onClick={() => setEditing({ ...editing, videoUrl: '' })}
-                  className="px-3 py-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-
-            {parsedEditingVideo && parsedEditingVideo.kind !== 'invalid' && (
-              <p className="text-[11px] text-[#166534] font-medium">
-                Detected source: {parsedEditingVideo.platform} — will display cleanly inside product gallery.
-              </p>
-            )}
-            {parsedEditingVideo?.kind === 'invalid' && (
-              <p className="text-[11px] text-red-700">Invalid video URL. Please enter a valid https:// video link.</p>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium mb-1">Description *</label>
-            <textarea
-              rows={3}
-              required
-              value={editing.description || ''}
-              onChange={(e) => setEditing({ ...editing, description: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg"
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-4 text-xs">
-            {(
-              [
-                ['isAvailable', 'Available for Sale'],
-                ['isFeatured', 'Featured'],
-                ['isNewArrival', 'New Arrival'],
-                ['isBestSeller', 'Best Seller'],
-                ['isTrending', 'Trending'],
-                ['isFlashSale', 'Flash Sale'],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(editing[key])}
-                  onChange={(e) => setEditing({ ...editing, [key]: e.target.checked })}
-                />
-                <span>{label}</span>
-              </label>
-            ))}
-          </div>
+          </details>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="flex items-center gap-3">
@@ -675,9 +808,20 @@ export const AdminProductsPanel: React.FC = () => {
         </div>
       ) : (
         <>
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#7A6332] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={productSearch}
+              onChange={(e) => setProductSearch(e.target.value)}
+              placeholder="Search products by name, SKU, or category..."
+              className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-[#E5DEC9] rounded-lg"
+            />
+          </div>
+
           {/* Mobile Product Cards (360px friendly, visible Edit & Remove actions without horizontal scrolling) */}
           <div className="md:hidden space-y-3">
-            {products.map((p) => (
+            {filteredProducts.map((p) => (
               <div key={p.id} className="bg-white border border-[#E5DEC9] rounded-xl p-4 space-y-3">
                 <div className="flex items-start gap-3">
                   <img
@@ -760,7 +904,7 @@ export const AdminProductsPanel: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F2EDE2]">
-                {products.map((p) => (
+                {filteredProducts.map((p) => (
                   <tr key={p.id} className="hover:bg-[#FAF8F4]/70">
                     <td className="py-3 px-4 flex items-center gap-3">
                       <img
@@ -1049,10 +1193,17 @@ export const AdminCategoriesPanel: React.FC = () => {
             <div>
               <label className="block text-xs font-medium mb-1">Sort Order</label>
               <input
-                type="number"
-                value={editingCat.sortOrder ?? 1}
-                onChange={(e) => setEditingCat({ ...editingCat, sortOrder: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg"
+                type="text"
+                inputMode="numeric"
+                lang="en"
+                dir="ltr"
+                value={editingCat.sortOrder ? String(editingCat.sortOrder) : ''}
+                onChange={(e) => {
+                  const clean = normalizeEnglishDigits(e.target.value);
+                  setEditingCat({ ...editingCat, sortOrder: clean ? Number(clean) : 0 });
+                }}
+                placeholder="1"
+                className="w-full px-3 py-2 text-sm border border-[#E5DEC9] rounded-lg tabular-nums"
               />
             </div>
           </div>

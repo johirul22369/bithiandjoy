@@ -9,6 +9,7 @@ import {
   LogOut,
   MessageSquareQuote,
   Package,
+  Plus,
   Settings,
   Shield,
   ShoppingBag,
@@ -88,6 +89,7 @@ export const AdminDashboard: React.FC = () => {
   } = useStore();
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [autoOpenNewProduct, setAutoOpenNewProduct] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [bannedUsers, setBannedUsers] = useState<BannedUserRecord[]>([]);
@@ -442,8 +444,58 @@ export const AdminDashboard: React.FC = () => {
   return (
     <AdminAuthGate>
       <div className="min-h-screen bg-[#FAF8F4] text-[#141414] flex flex-col lg:flex-row">
-        {/* Sidebar */}
-        <aside className="lg:w-64 bg-[#141414] text-[#FAF8F4] shrink-0 flex flex-col justify-between border-r border-[#2A2823]">
+        {/* Compact Mobile Top Bar + Horizontal Tab Bar */}
+        <div className="lg:hidden bg-[#141414] text-[#FAF8F4] border-b border-[#2A2823] sticky top-0 z-30">
+          <div className="px-4 py-3 flex items-center justify-between gap-2">
+            <BrandLogo
+              variant="dark"
+              brandName={settings.brandName}
+              tagline={settings.tagline}
+              customLogoUrl={settings.logoDarkUrl}
+            />
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="py-1.5 px-2.5 bg-[#1F1F1F] rounded-lg text-[11px] font-medium hover:bg-[#2A2823]"
+              >
+                Store
+              </button>
+              <button
+                type="button"
+                onClick={() => logout()}
+                aria-label="Logout"
+                className="p-1.5 bg-[#1F1F1F] rounded-lg hover:bg-red-950/60 text-red-300"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <nav className="px-3 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-[#C6A25A] text-[#141414] font-semibold'
+                      : 'bg-[#1F1F1F] text-[#CFC8BA] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:w-64 bg-[#141414] text-[#FAF8F4] shrink-0 flex-col justify-between border-r border-[#2A2823]">
           <div>
             <div className="p-5 border-b border-[#2A2823]">
               <BrandLogo
@@ -500,43 +552,93 @@ export const AdminDashboard: React.FC = () => {
 
         {/* Main Workspace */}
         <div className="flex-1 min-w-0 flex flex-col">
-          <header className="bg-white border-b border-[#E5DEC9] px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+          <header className="bg-white border-b border-[#E5DEC9] px-5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-[11px] uppercase tracking-[0.18em] text-[#7A6332]">
                 JOY &amp; BITHI Owner Console
               </p>
-              <h1 className="font-display text-2xl font-semibold capitalize">{tab}</h1>
+              <h1 className="font-display text-xl sm:text-2xl font-semibold capitalize">{tab}</h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               {syncMsg && <span className="text-xs text-[#166534] font-medium">{syncMsg}</span>}
               {syncErr && <span className="text-xs text-red-700 font-medium">{syncErr}</span>}
               <button
                 type="button"
-                disabled={seeding}
-                onClick={handleSeed}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-[#141414] text-[#FAF8F4] text-xs font-semibold rounded-lg hover:bg-[#2A2A2A]"
+                onClick={() => {
+                  setAutoOpenNewProduct(true);
+                  setTab('products');
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#141414] text-[#FAF8F4] text-xs font-semibold rounded-lg hover:bg-[#2A2A2A]"
               >
-                <Database className="w-4 h-4 text-[#C6A25A]" />
-                <span>
-                  {seeding
-                    ? 'Syncing Firestore...'
-                    : !firestoreSeeded
-                      ? 'Initialize Live Firestore Catalog'
-                      : 'Sync New BD Catalog Items'}
-                </span>
+                <Plus className="w-3.5 h-3.5 text-[#C6A25A]" />
+                <span>Add Product</span>
               </button>
+              {!firestoreSeeded && (
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={handleSeed}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#FAF8F4] border border-[#E5DEC9] text-[#141414] text-xs font-semibold rounded-lg hover:border-[#141414]"
+                >
+                  <Database className="w-3.5 h-3.5 text-[#C6A25A]" />
+                  <span>{seeding ? 'Syncing...' : 'Initialize Catalog'}</span>
+                </button>
+              )}
             </div>
           </header>
 
-          <main className="flex-1 p-6 sm:p-8 max-w-7xl mx-auto w-full">
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
             {dashboardErr && (
               <div className="mb-6 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
                 {dashboardErr}
               </div>
             )}
             {tab === 'overview' && (
-              <div className="space-y-8">
+              <div className="space-y-6">
+                {/* 1-Tap Quick Actions */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoOpenNewProduct(true);
+                      setTab('products');
+                    }}
+                    className="p-3.5 rounded-xl bg-[#141414] text-[#FAF8F4] text-left hover:bg-[#24221D] transition-colors"
+                  >
+                    <Plus className="w-4 h-4 text-[#C6A25A] mb-1.5" />
+                    <p className="text-xs font-semibold">Add Product</p>
+                    <p className="text-[11px] text-[#A89F8D]">New item in 10s</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('products')}
+                    className="p-3.5 rounded-xl bg-white border border-[#E5DEC9] text-left hover:border-[#141414] transition-colors"
+                  >
+                    <Package className="w-4 h-4 text-[#7A6332] mb-1.5" />
+                    <p className="text-xs font-semibold">Products ({products.length})</p>
+                    <p className="text-[11px] text-[#6B665C]">Edit or delete</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('orders')}
+                    className="p-3.5 rounded-xl bg-white border border-[#E5DEC9] text-left hover:border-[#141414] transition-colors"
+                  >
+                    <ShoppingBag className="w-4 h-4 text-[#7A6332] mb-1.5" />
+                    <p className="text-xs font-semibold">Orders ({orders.length})</p>
+                    <p className="text-[11px] text-[#6B665C]">{metrics.pendingOrders} pending</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('settings')}
+                    className="p-3.5 rounded-xl bg-white border border-[#E5DEC9] text-left hover:border-[#141414] transition-colors"
+                  >
+                    <Settings className="w-4 h-4 text-[#7A6332] mb-1.5" />
+                    <p className="text-xs font-semibold">Payment &amp; Delivery</p>
+                    <p className="text-[11px] text-[#6B665C]">bKash, Nagad &amp; COD</p>
+                  </button>
+                </div>
+
                 {/* KPI Grid */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
                   <div className="bg-white border border-[#E5DEC9] rounded-xl p-5">
@@ -907,7 +1009,12 @@ export const AdminDashboard: React.FC = () => {
             )}
 
             {tab === 'orders' && <AdminOrdersPanel orders={orders} bannedUsers={bannedUsers} />}
-            {tab === 'products' && <AdminProductsPanel />}
+            {tab === 'products' && (
+              <AdminProductsPanel
+                autoOpenNew={autoOpenNewProduct}
+                onAutoOpenHandled={() => setAutoOpenNewProduct(false)}
+              />
+            )}
             {tab === 'categories' && <AdminCategoriesPanel />}
             {tab === 'banners' && <AdminBannersPanel />}
             {tab === 'customers' && <AdminCustomersPanel customers={customers} orders={orders} bannedUsers={bannedUsers} />}

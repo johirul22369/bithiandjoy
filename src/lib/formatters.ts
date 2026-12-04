@@ -23,6 +23,25 @@ export function slugify(input: string): string {
     .replace(/^-|-$/g, '');
 }
 
+const BENGALI_TO_ASCII_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+export function normalizeEnglishDigits(raw: string): string {
+  const ascii = raw.replace(/[০-৯]/g, (ch) => BENGALI_TO_ASCII_DIGITS[ch] ?? ch);
+  const digits = ascii.replace(/[^\d]/g, '');
+  return digits.replace(/^0+(?=\d)/, '');
+}
+
 export function normalizeBdMobile(raw: string): string {
   const digits = raw.replace(/[^\d]/g, '');
   if (digits.startsWith('8801') && digits.length === 13) return digits.slice(2);

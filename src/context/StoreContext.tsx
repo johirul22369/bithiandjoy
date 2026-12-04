@@ -83,6 +83,7 @@ interface StoreContextValue {
     isNew: boolean
   ) => Promise<void>;
   removeProductFromCatalog: (product: Product) => Promise<void>;
+  removeAllProductsFromCatalog: () => Promise<number>;
   saveCategoryToCatalog: (
     categoryId: string,
     payload: Omit<Category, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: unknown },
@@ -1032,6 +1033,73 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [user, isAdmin, productsInitialized, categoriesInitialized, buildSettingsWritePayload]
   );
 
+  const removeAllProductsFromCatalog = useCallback(async (): Promise<number> => {
+    if (!user || !isAdmin) throw new Error('Verified owner sign-in required.');
+    const targetIds = productsInitialized ? dbProducts.map((p) => p.id) : [];
+
+    if (targetIds.length === 0) {
+      const batch = writeBatch(db);
+      let nextCategoriesInit = categoriesInitialized;
+      if (!categoriesInitialized) {
+        stageStarterCategories(batch);
+        nextCategoriesInit = true;
+      }
+      batch.set(
+        doc(db, 'websiteSettings', 'main'),
+        buildSettingsWritePayload({
+          productsInitialized: true,
+          categoriesInitialized: nextCategoriesInit,
+        })
+      );
+      batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        action: 'CLEAR_ALL_PRODUCTS',
+        targetCollection: 'products',
+        targetId: 'all',
+        summary: 'Cleared starter product catalog'.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 0;
+    }
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < targetIds.length; i += CHUNK_SIZE) {
+      const chunk = targetIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'products', id));
+      }
+      if (i + CHUNK_SIZE >= targetIds.length) {
+        let nextCategoriesInit = categoriesInitialized;
+        if (!categoriesInitialized) {
+          stageStarterCategories(batch);
+          nextCategoriesInit = true;
+        }
+        batch.set(
+          doc(db, 'websiteSettings', 'main'),
+          buildSettingsWritePayload({
+            productsInitialized: true,
+            categoriesInitialized: nextCategoriesInit,
+          })
+        );
+        batch.set(doc(db, 'auditLogs', `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`), {
+          actorUid: user.uid,
+          actorEmail: user.email || '',
+          action: 'CLEAR_ALL_PRODUCTS',
+          targetCollection: 'products',
+          targetId: 'all',
+          summary: `Removed all ${targetIds.length} products from catalog`.slice(0, 500),
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
+    return targetIds.length;
+  }, [user, isAdmin, productsInitialized, categoriesInitialized, dbProducts, buildSettingsWritePayload]);
+
   const saveCategoryToCatalog = useCallback(
     async (
       categoryId: string,
@@ -1266,6 +1334,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     syncStarterCatalog,
     saveProductToCatalog,
     removeProductFromCatalog,
+    removeAllProductsFromCatalog,
     saveCategoryToCatalog,
     removeCategoryFromCatalog,
     saveBannerToCatalog,
