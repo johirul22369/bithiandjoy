@@ -10,7 +10,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, omitUndefinedDeep, OperationType } from '../lib/firebase';
 import { useStore } from '../context/StoreContext';
 import { SEED_COUPONS } from '../data/seedCatalog';
 import {
@@ -356,8 +356,8 @@ export const CheckoutPage: React.FC = () => {
       };
 
       const batch = writeBatch(db);
-      batch.set(doc(db, 'orders', orderId), orderDocData);
-      batch.set(doc(db, 'orderTracking', trackingId), trackingDocData);
+      batch.set(doc(db, 'orders', orderId), omitUndefinedDeep(orderDocData));
+      batch.set(doc(db, 'orderTracking', trackingId), omitUndefinedDeep(trackingDocData));
       await batch.commit();
 
       fetch('/api/notifications/order-event', {

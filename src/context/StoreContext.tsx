@@ -25,6 +25,7 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  omitUndefinedDeep,
   OperationType,
   testConnection,
 } from '../lib/firebase';
@@ -649,18 +650,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         live?.instructions?.includes('when merchant credentials are active') ||
           live?.instructions?.includes('automatic AI confirmation')
       );
-      if (!live) return base;
-      return {
+      if (!live) return omitUndefinedDeep(base);
+      const resolvedAccountType = live.accountType || base.accountType;
+      return omitUndefinedDeep({
         ...base,
         ...live,
         accountNumber: live.accountNumber?.trim() || base.accountNumber || '',
-        accountType: live.accountType || base.accountType,
+        ...(resolvedAccountType ? { accountType: resolvedAccountType } : {}),
         instructions: staleInstruction || !live.instructions ? base.instructions : live.instructions,
         enabled:
           method === 'rocket' && !live.accountNumber?.trim() && staleInstruction
             ? false
             : live.enabled ?? base.enabled,
-      };
+      });
     };
     return {
       ...SEED_SETTINGS,
@@ -679,26 +681,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       productsInitialized?: boolean;
       categoriesInitialized?: boolean;
       bannersInitialized?: boolean;
-    }): Record<string, unknown> => ({
-      brandName: settings.brandName || SEED_SETTINGS.brandName,
-      tagline: settings.tagline || SEED_SETTINGS.tagline,
-      announcementText: settings.announcementText || '',
-      announcementActive: Boolean(settings.announcementActive),
-      logoLightUrl: settings.logoLightUrl || '',
-      logoDarkUrl: settings.logoDarkUrl || '',
-      whatsappNumber: settings.whatsappNumber || SEED_SETTINGS.whatsappNumber,
-      telegramUsername: settings.telegramUsername || SEED_SETTINGS.telegramUsername,
-      telegramUrl: settings.telegramUrl || SEED_SETTINGS.telegramUrl,
-      supportEmail: settings.supportEmail || SEED_SETTINGS.supportEmail,
-      paymentMethods: settings.paymentMethods || SEED_SETTINGS.paymentMethods,
-      flashSaleActive: Boolean(settings.flashSaleActive),
-      flashSaleTitle: settings.flashSaleTitle || '',
-      flashSaleEndsAt: settings.flashSaleEndsAt || '',
-      productsInitialized: overrides.productsInitialized ?? productsInitialized,
-      categoriesInitialized: overrides.categoriesInitialized ?? categoriesInitialized,
-      bannersInitialized: overrides.bannersInitialized ?? bannersInitialized,
-      updatedAt: serverTimestamp(),
-    }),
+    }): Record<string, unknown> =>
+      omitUndefinedDeep({
+        brandName: settings.brandName || SEED_SETTINGS.brandName,
+        tagline: settings.tagline || SEED_SETTINGS.tagline,
+        announcementText: settings.announcementText || '',
+        announcementActive: Boolean(settings.announcementActive),
+        logoLightUrl: settings.logoLightUrl || '',
+        logoDarkUrl: settings.logoDarkUrl || '',
+        whatsappNumber: settings.whatsappNumber || SEED_SETTINGS.whatsappNumber,
+        telegramUsername: settings.telegramUsername || SEED_SETTINGS.telegramUsername,
+        telegramUrl: settings.telegramUrl || SEED_SETTINGS.telegramUrl,
+        supportEmail: settings.supportEmail || SEED_SETTINGS.supportEmail,
+        paymentMethods: settings.paymentMethods || SEED_SETTINGS.paymentMethods,
+        flashSaleActive: Boolean(settings.flashSaleActive),
+        flashSaleTitle: settings.flashSaleTitle || '',
+        flashSaleEndsAt: settings.flashSaleEndsAt || '',
+        productsInitialized: overrides.productsInitialized ?? productsInitialized,
+        categoriesInitialized: overrides.categoriesInitialized ?? categoriesInitialized,
+        bannersInitialized: overrides.bannersInitialized ?? bannersInitialized,
+        updatedAt: serverTimestamp(),
+      }),
     [settings, productsInitialized, categoriesInitialized, bannersInitialized]
   );
 
@@ -956,11 +959,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      const cleanPayload: Record<string, unknown> & { updatedAt: FieldValue } = {
+      const cleanPayload: Record<string, unknown> & { updatedAt: FieldValue } = omitUndefinedDeep({
         ...payload,
         createdAt: payload.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
-      };
+      });
       batch.set(doc(db, 'products', productId), cleanPayload);
 
       batch.set(
@@ -1042,11 +1045,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         stageStarterCategories(batch, categoryId);
       }
 
-      batch.set(doc(db, 'categories', categoryId), {
-        ...payload,
-        createdAt: payload.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      batch.set(
+        doc(db, 'categories', categoryId),
+        omitUndefinedDeep({
+          ...payload,
+          createdAt: payload.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       batch.set(
         doc(db, 'websiteSettings', 'main'),
@@ -1136,11 +1142,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      batch.set(doc(db, 'banners', bannerId), {
-        ...payload,
-        createdAt: payload.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      batch.set(
+        doc(db, 'banners', bannerId),
+        omitUndefinedDeep({
+          ...payload,
+          createdAt: payload.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
 
       batch.set(
         doc(db, 'websiteSettings', 'main'),

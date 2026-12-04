@@ -93,3 +93,24 @@ export async function testConnection(): Promise<boolean> {
     return true;
   }
 }
+
+export function omitUndefinedDeep<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => omitUndefinedDeep(item)) as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (typeof value === 'object' && (proto === Object.prototype || proto === null)) {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val !== undefined) {
+        clean[key] = omitUndefinedDeep(val);
+      }
+    }
+    return clean as T;
+  }
+  return value;
+}
+

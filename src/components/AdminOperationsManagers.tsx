@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Ban, CheckCircle2, FileText, Plus, Search, Shield, Trash2, XCircle } from 'lucide-react';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, omitUndefinedDeep } from '../lib/firebase';
 import { uploadBrandAsset } from '../lib/storageUpload';
 import {
   formatBDT,
@@ -1214,32 +1214,35 @@ export const AdminPromotionsPanel: React.FC<{ coupons: Coupon[] }> = ({ coupons 
     setPromoMsg('');
     setPromoErr('');
     try {
-      await setDoc(doc(db, 'websiteSettings', 'main'), {
-        brandName: settings.brandName,
-        tagline: settings.tagline,
-        announcementText: settings.announcementText || '',
-        announcementActive: Boolean(settings.announcementActive),
-        logoLightUrl: settings.logoLightUrl || '',
-        logoDarkUrl: settings.logoDarkUrl || '',
-        whatsappNumber: settings.whatsappNumber,
-        telegramUsername: settings.telegramUsername,
-        telegramUrl: settings.telegramUrl,
-        supportEmail: settings.supportEmail,
-        ...(settings.paymentMethods ? { paymentMethods: settings.paymentMethods } : {}),
-        flashSaleActive: flashActive,
-        flashSaleTitle: flashTitle.trim(),
-        flashSaleEndsAt: flashEnd ? new Date(flashEnd).toISOString() : settings.flashSaleEndsAt || '',
-        ...(typeof settings.productsInitialized === 'boolean'
-          ? { productsInitialized: settings.productsInitialized }
-          : {}),
-        ...(typeof settings.categoriesInitialized === 'boolean'
-          ? { categoriesInitialized: settings.categoriesInitialized }
-          : {}),
-        ...(typeof settings.bannersInitialized === 'boolean'
-          ? { bannersInitialized: settings.bannersInitialized }
-          : {}),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'websiteSettings', 'main'),
+        omitUndefinedDeep({
+          brandName: settings.brandName,
+          tagline: settings.tagline,
+          announcementText: settings.announcementText || '',
+          announcementActive: Boolean(settings.announcementActive),
+          logoLightUrl: settings.logoLightUrl || '',
+          logoDarkUrl: settings.logoDarkUrl || '',
+          whatsappNumber: settings.whatsappNumber,
+          telegramUsername: settings.telegramUsername,
+          telegramUrl: settings.telegramUrl,
+          supportEmail: settings.supportEmail,
+          ...(settings.paymentMethods ? { paymentMethods: settings.paymentMethods } : {}),
+          flashSaleActive: flashActive,
+          flashSaleTitle: flashTitle.trim(),
+          flashSaleEndsAt: flashEnd ? new Date(flashEnd).toISOString() : settings.flashSaleEndsAt || '',
+          ...(typeof settings.productsInitialized === 'boolean'
+            ? { productsInitialized: settings.productsInitialized }
+            : {}),
+          ...(typeof settings.categoriesInitialized === 'boolean'
+            ? { categoriesInitialized: settings.categoriesInitialized }
+            : {}),
+          ...(typeof settings.bannersInitialized === 'boolean'
+            ? { bannersInitialized: settings.bannersInitialized }
+            : {}),
+          updatedAt: serverTimestamp(),
+        })
+      );
       await logAudit(user.uid, user.email || '', 'UPDATE_FLASH_SALE', 'websiteSettings', 'main', `Flash sale active=${flashActive}`);
       setPromoMsg('Flash sale campaign saved live.');
     } catch (err) {
@@ -1445,32 +1448,35 @@ export const AdminSettingsPanel: React.FC = () => {
     setSavedNotice('');
     setSettingsErr('');
     try {
-      await setDoc(doc(db, 'websiteSettings', 'main'), {
-        brandName: form.brandName,
-        tagline: form.tagline,
-        announcementText: form.announcementText || '',
-        announcementActive: Boolean(form.announcementActive),
-        logoLightUrl: form.logoLightUrl || '',
-        logoDarkUrl: form.logoDarkUrl || '',
-        whatsappNumber: form.whatsappNumber,
-        telegramUsername: form.telegramUsername,
-        telegramUrl: form.telegramUrl,
-        supportEmail: form.supportEmail,
-        paymentMethods: form.paymentMethods || settings.paymentMethods,
-        flashSaleActive: Boolean(form.flashSaleActive),
-        flashSaleTitle: form.flashSaleTitle || '',
-        flashSaleEndsAt: form.flashSaleEndsAt || '',
-        ...(typeof settings.productsInitialized === 'boolean'
-          ? { productsInitialized: settings.productsInitialized }
-          : {}),
-        ...(typeof settings.categoriesInitialized === 'boolean'
-          ? { categoriesInitialized: settings.categoriesInitialized }
-          : {}),
-        ...(typeof settings.bannersInitialized === 'boolean'
-          ? { bannersInitialized: settings.bannersInitialized }
-          : {}),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'websiteSettings', 'main'),
+        omitUndefinedDeep({
+          brandName: form.brandName,
+          tagline: form.tagline,
+          announcementText: form.announcementText || '',
+          announcementActive: Boolean(form.announcementActive),
+          logoLightUrl: form.logoLightUrl || '',
+          logoDarkUrl: form.logoDarkUrl || '',
+          whatsappNumber: form.whatsappNumber,
+          telegramUsername: form.telegramUsername,
+          telegramUrl: form.telegramUrl,
+          supportEmail: form.supportEmail,
+          paymentMethods: form.paymentMethods || settings.paymentMethods,
+          flashSaleActive: Boolean(form.flashSaleActive),
+          flashSaleTitle: form.flashSaleTitle || '',
+          flashSaleEndsAt: form.flashSaleEndsAt || '',
+          ...(typeof settings.productsInitialized === 'boolean'
+            ? { productsInitialized: settings.productsInitialized }
+            : {}),
+          ...(typeof settings.categoriesInitialized === 'boolean'
+            ? { categoriesInitialized: settings.categoriesInitialized }
+            : {}),
+          ...(typeof settings.bannersInitialized === 'boolean'
+            ? { bannersInitialized: settings.bannersInitialized }
+            : {}),
+          updatedAt: serverTimestamp(),
+        })
+      );
       await logAudit(user.uid, user.email || '', 'UPDATE_SETTINGS', 'websiteSettings', 'main', 'Updated branding, payment toggles & WhatsApp/Telegram contact settings');
       setSavedNotice('Website settings saved live.');
     } catch (err) {
